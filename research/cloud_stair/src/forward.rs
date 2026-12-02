@@ -150,17 +150,18 @@ fn markdown(r: &Update) -> String {
         };
         report.push_str(&format!("\n当日出现超跌收回的股票占比{description}。\n"));
     }
-    report.push_str("\n| 超跌收回占比 | 观察天数 | 已结算 | 五日胜率 | 平均扣费收益 | 同日其他股票按相同笔数加权的胜率 |\n|---|---:|---:|---:|---:|---:|\n");
+    report.push_str("\n| 超跌收回占比 | 观察天数 | 已结算 | 每笔胜率 | 每日等权胜率 | 平均扣费收益 | 同日其他股票按相同笔数加权的胜率 |\n|---|---:|---:|---:|---:|---:|---:|\n");
     for (name, band) in [
         ("达到一成", &r.independent.breadth.at_least_tenth),
         ("低于一成", &r.independent.breadth.below_tenth),
     ] {
         report.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} |\n",
             name,
             band.observed_days,
             band.completed,
             percent(band.rate_pct),
+            percent(band.equal_day_rate_pct),
             percent(band.mean_net_pct),
             percent(band.same_date_pool_pct)
         ));
