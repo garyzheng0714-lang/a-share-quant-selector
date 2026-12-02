@@ -25,6 +25,7 @@ from pathlib import Path
 from strategy.factors import FACTOR_REGISTRY, GROUP_ORDER, PLAIN_DESC, PRESETS
 from utils import scan
 from utils.kline import build_kline
+from utils.selection_pool import selection_pool
 from utils.store import Store
 
 logger = logging.getLogger("export")
@@ -101,7 +102,7 @@ def export(store: Store, out: Path) -> dict:
         {"latest_date": store.latest_date(), "scan_date": dates[0] if dates else None, "stock_count": len(codes)},
     )
     _write(out / "factors.json", _factors(caches, dates))
-    _write(out / "selection-pool.json", scan.selection_pool(codes, names))
+    _write(out / "selection-pool.json", selection_pool(codes, names))
     _write(
         out / "hits.json",
         {

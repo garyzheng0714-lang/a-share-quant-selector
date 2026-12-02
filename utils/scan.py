@@ -14,21 +14,13 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from utils.selection_pool import selection_pool
 from utils.store import Store
 
 logger = logging.getLogger(__name__)
 
 MAX_CACHE_FILES = 40
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _tradable(name: str) -> bool:
-    """ST、*ST、退市股不进选股池."""
-    return not (name.startswith(("ST", "*ST")) or "退" in name)
-
-
-def selection_pool(codes, names) -> list[str]:
-    return [code for code in codes if _tradable(names.get(code, ""))]
 
 
 def cache_dir(store: Store) -> Path:

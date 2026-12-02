@@ -46,6 +46,7 @@ jobs:
           fi
           retry gh run download "$source_run" --repo "$GITHUB_REPOSITORY" --name github-pages --dir release
           tar -xf release/artifact.tar -C release ./d
+          python3 -m utils.selection_pool release/d
           previous_runs=$(retry gh run list --repo "$GITHUB_REPOSITORY" --workflow cloud-study.yml --branch main --status success --limit 100 --json databaseId --jq '.[].databaseId')
           prior=-
           for run in $previous_runs; do

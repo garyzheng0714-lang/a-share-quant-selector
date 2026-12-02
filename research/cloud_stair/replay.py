@@ -13,7 +13,7 @@ import pandas as pd
 
 from strategy.factor_lib import FactorContext
 from strategy.factors import FACTOR_REGISTRY
-from utils.scan import _tradable
+from utils.selection_pool import tradable
 
 
 def rebuild(site, start, end, output):
@@ -26,7 +26,7 @@ def rebuild(site, start, end, output):
     with output.open("w", encoding="utf8") as fp:
         for path in sorted((site / "stock").glob("*.json")):
             stock = json.loads(path.read_bytes())
-            if not _tradable(stock["profile"]["name"]):
+            if not tradable(stock["profile"]["name"]):
                 continue
             code = stock["profile"]["code"]
             bars = [row[:6] for row in stock["daily"]["data"]]

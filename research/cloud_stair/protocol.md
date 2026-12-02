@@ -48,7 +48,7 @@
 
 ## 复算
 
-在仓库根目录运行。已有私人历史档案的环境需要 Python 3.11 或更高版本、pandas、NumPy 和 PyArrow。盘后任务只用 Rust 和网页发布包。下方的 `ARCHIVE` 指向含有 `signals.parquet`、`outcomes.parquet` 和清单的原档案目录，`SITE_EXPORT` 指向一次完整发布中含有 `stats.json` 的目录。输出目录应在仓库之外或忽略目录中。
+在仓库根目录运行。已有私人历史档案的环境需要 Python 3.11 或更高版本、pandas、NumPy 和 PyArrow。盘后任务用 Rust 处理网页发布包，早期发布包的股票池由 Python 标准库还原。下方的 `ARCHIVE` 指向含有 `signals.parquet`、`outcomes.parquet` 和清单的原档案目录，`SITE_EXPORT` 指向一次完整发布中含有 `stats.json` 的目录。输出目录应在仓库之外或忽略目录中。
 
 ```bash
 python -m research.cloud_stair.archive "$ARCHIVE" "$STUDY_OUT"
@@ -75,18 +75,10 @@ cargo test --locked --manifest-path research/cloud_stair/Cargo.toml
 
 `MARKET_ARCHIVE` 是含有 `canonical`、`calendar`、`sources` 和 `analyses` 的历史行情根目录。独立策略逐只读取经过核对的日线。缺行情或公司行动日会重新累计暖机期，持有期间遇公司行动且无法准确计价单列。对照样本从当日两种研究条件均未选中的股票中，按股票和日期固定抽取约三十二分之一。对照同时计算逐日等权胜率差，以及给对照股票套上策略每日信号数后得到的胜率，后者能分开信号在哪些日子集中与同日挑哪些股票的影响。
 
-新发布包带有扫描器实际使用的股票池 `selection-pool.json`。在本机核对早期发布包时，从已公开的个股简介读股票简称，调用同一个函数补出该发布时点的股票池。以该股票池回看更早日期会有存续偏差。日期覆盖不完整时，对照工具会报出第一个缺少扫描的交易日。
+新发布包带有扫描器实际使用的股票池 `selection-pool.json`。盘后研究读取早期发布包时，从该包的全部公开个股简介读股票简称，调用同一个函数补出该发布时点的股票池。以该股票池回看更早日期会有存续偏差。日期覆盖不完整时，对照工具会报出第一个缺少扫描的交易日。
 
-```python
-from pathlib import Path
-import json
-import os
-from utils.scan import selection_pool
-
-site = Path(os.environ["SITE_EXPORT"])
-profiles = (json.loads(p.read_bytes())["profile"] for p in (site / "stock").glob("*.json"))
-names = {p["code"]: p["name"] for p in profiles}
-(site / "selection-pool.json").write_text(json.dumps(selection_pool(sorted(names), names)))
+```bash
+python -m utils.selection_pool "$SITE_EXPORT"
 ```
 
 次日开盘和成交限制的设置参考交易所交易规则。提前定下比较条件、保留后期行情，用来减少反复尝试条件造成的偏差。[上海证券交易所交易规则](https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/exchange/c/c_20260424_10816482.shtml) [Bailey 等关于历史回测过拟合的研究](https://scholarworks.wmich.edu/math_pubs/42/)
