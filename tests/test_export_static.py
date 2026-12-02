@@ -85,3 +85,4 @@ def test_stock_file_has_profile_both_periods_and_signals(out):
 
 def test_stats(out):
     assert _read(out, "stats.json") == {"latest_date": "", "scan_date": "2026-08-05", "stock_count": 1}
+    assert _read(out, "selection-pool.json") == ["000002"]

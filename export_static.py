@@ -101,6 +101,7 @@ def export(store: Store, out: Path) -> dict:
         {"latest_date": store.latest_date(), "scan_date": dates[0] if dates else None, "stock_count": len(codes)},
     )
     _write(out / "factors.json", _factors(caches, dates))
+    _write(out / "selection-pool.json", scan.selection_pool(codes, names))
     _write(
         out / "hits.json",
         {

@@ -36,6 +36,8 @@ def convert(folder, output):
             "peak_date",
             "factor_hits_json",
             "factor_evaluation_complete",
+            "close_shape",
+            "volume_shape",
         ],
     )
     outcomes = pd.read_parquet(
@@ -79,6 +81,10 @@ def convert(folder, output):
             filled = row.filled
             known = row.outcome_known_at if filled else row.censor_known_at
             event = {
+                "window": {
+                    "closes": row.close_shape[-21:].tolist(),
+                    "volumes": row.volume_shape[-21:].tolist(),
+                },
                 "code": row.code,
                 "date": row.signal_date,
                 "peak": row.peak_date,

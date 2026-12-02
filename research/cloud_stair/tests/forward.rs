@@ -60,6 +60,7 @@ fn publish(dir: &Path, end: usize) {
         &dir.join("hits.json"),
         json!({"dates":DAYS[..=end].to_vec(),"hits":hits}),
     );
+    save(&dir.join("selection-pool.json"), json!(["600001"]));
 }
 
 fn run(site: &Path, previous: &Path, out: &Path) -> bool {
@@ -99,6 +100,9 @@ fn two_releases_mature_one_episode_and_retries_preserve_the_original_forecast() 
     assert_eq!(result["baseline"]["episodes"], 1);
     assert_eq!(result["tracked"]["completed"], 1);
     assert_eq!(result["tracked"]["wins"], 0);
+    let watchlist = fs::read_to_string(output.join("当日观察名单.md")).unwrap();
+    assert!(watchlist.contains(DAYS[11]));
+    assert!(!watchlist.contains("600001"));
     let second = read(&state);
     assert_eq!(second["forecasts"][DAYS[5]], first["forecasts"][DAYS[5]]);
     assert!(run(&site, &state, &output));

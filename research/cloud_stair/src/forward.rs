@@ -36,6 +36,10 @@ struct State {
     events: BTreeMap<String, Event>,
     uncertain_starts: BTreeSet<String>,
     forecasts: BTreeMap<Date, Forecast>,
+    #[serde(default)]
+    models: crate::online_models::OnlineState,
+    #[serde(default)]
+    independent: crate::market::contrast::Live,
 }
 
 impl State {
@@ -47,8 +51,18 @@ impl State {
             events: BTreeMap::new(),
             uncertain_starts: BTreeSet::new(),
             forecasts: BTreeMap::new(),
+            models: Default::default(),
+            independent: Default::default(),
         }
     }
+}
+
+pub fn saved_events(path: &Path) -> Result<(Vec<Event>, BTreeSet<Date>)> {
+    let state: State = read_json(path)?;
+    Ok((
+        state.events.into_values().collect(),
+        state.raw_by_date.into_keys().collect(),
+    ))
 }
 
 #[derive(Serialize)]
@@ -65,6 +79,8 @@ struct Update<'a> {
     next: Forecast,
     previously_forecast: Metrics,
     first_saved_forecast: Option<&'a Date>,
+    models: crate::online_models::OnlineReport,
+    independent: crate::market::contrast::LiveReport,
 }
 
 fn percent(x: Option<f64>) -> String {
@@ -88,15 +104,99 @@ fn markdown(r: &Update) -> String {
         ));
     }
     report.push_str(&format!(
-        "\n本次记录的后续观察条件为{}。该条件此前已结算 {} 次，其中 {} 次赚钱。真正提前记录条件后，目前已有 {} 个入选形态到期，胜率为{}。\n",
-        r.next.rule.name(), r.next.completed, r.next.wins, r.previously_forecast.completed, percent(r.previously_forecast.rate)));
-    report.push_str(&format!("\n记录期间缺少 {} 个交易日的扫描。五日从次日开盘算起，按公开前复权日线估算费用和成交。无法确认进出、开头不明和尚未到期的形态单列。\n\n研究工具，不构成投资建议。\n", r.missed_scan_days.len()));
+        "\n本次记录的后续观察条件为{}。该条件此前已结算 {} 次，其中 {} 次赚钱。\n",
+        r.next.rule.name(),
+        r.next.completed,
+        r.next.wins
+    ));
+    if let Some(rate) = r.previously_forecast.rate {
+        report.push_str(&format!(
+            "\n提前留下的入选形态已结算 {} 次，胜率 {rate:.2}%。\n",
+            r.previously_forecast.completed
+        ));
+    } else {
+        report.push_str("\n提前留下的入选形态还在等待首笔结算。\n");
+    }
+    report.push_str(&format!("\n记录期间缺少 {} 个交易日的扫描。五日从次日开盘算起，按公开前复权日线估算费用和成交。无法确认进出、开头不明和尚未到期的形态单列。\n", r.missed_scan_days.len()));
+    report.push('\n');
+    report.push_str(&r.models.markdown());
+    report.push_str(&format!(
+        "\n### 超跌收回\n\n已提前记录 {} 个交易日，共 {} 次入选，其中 {} 次已结算，{} 次赚钱。\n",
+        r.independent.tracked_days, r.independent.picks, r.independent.filled, r.independent.wins
+    ));
+    if let (Some(rate), Some(net)) = (r.independent.win_pct, r.independent.mean_net) {
+        report.push_str(&format!(
+            "\n五日胜率 {rate:.2}%，平均扣费收益 {net:.2}%。\n"
+        ));
+    }
+    if let Some(at) = r.independent.issued_at {
+        report.push_str(&format!(
+            "\n本次记录时间 {}，当日可计算的 {} 只股票中有 {} 只同时收回。\n",
+            at.format("%Y-%m-%d %H:%M:%S %:z"),
+            r.independent.eligible_today.unwrap_or(0),
+            r.independent.picks_today.unwrap_or(0)
+        ));
+    }
+    if let Some(rate) = r.independent.market_timing.pool_with_strategy_date_weights {
+        report.push_str(&format!(
+            "\n用相同日期和信号笔数加权，同日其他股票的对照胜率为 {rate:.2}%。\n"
+        ));
+    }
+    if let Some(widespread) = r.independent.widespread_today {
+        let description = if widespread {
+            "达到一成"
+        } else {
+            "低于一成"
+        };
+        report.push_str(&format!("\n当日出现超跌收回的股票占比{description}。\n"));
+    }
+    report.push_str("\n| 超跌收回占比 | 观察天数 | 已结算 | 五日胜率 | 平均扣费收益 | 同日其他股票按相同笔数加权的胜率 |\n|---|---:|---:|---:|---:|---:|\n");
+    for (name, band) in [
+        ("达到一成", &r.independent.breadth.at_least_tenth),
+        ("低于一成", &r.independent.breadth.below_tenth),
+    ] {
+        report.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            name,
+            band.observed_days,
+            band.completed,
+            percent(band.rate_pct),
+            percent(band.mean_net_pct),
+            percent(band.same_date_pool_pct)
+        ));
+    }
+    report.push_str("\n研究工具，不构成投资建议。\n");
     report
 }
 
 fn issued_now() -> DateTime<FixedOffset> {
     let now: DateTime<Utc> = SystemTime::now().into();
     now.with_timezone(&FixedOffset::east_opt(8 * 3600).unwrap())
+}
+
+fn watchlist(state: &State, day: Date) -> String {
+    let mut list: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (code, selected) in state.models.selections(day) {
+        for (picked, name) in selected.into_iter().zip(crate::models::NAMES) {
+            if picked {
+                list.entry(code).or_default().push(name);
+            }
+        }
+    }
+    for code in state.independent.selections(day) {
+        list.entry(code).or_default().push("超跌收回");
+    }
+    let mut text = format!("# {day} 盘后研究观察名单\n\n");
+    if list.is_empty() {
+        text.push_str("本交易日没有已提前记录的入选股票。\n");
+    } else {
+        text.push_str("| 证券代码 | 入选条件 |\n|---|---|\n");
+        for (code, names) in list {
+            text.push_str(&format!("| {code} | {} |\n", names.join("、")));
+        }
+    }
+    text.push_str("\n研究工具，不构成投资建议。\n");
+    text
 }
 
 pub fn update(site: &Path, previous: Option<&Path>, output: &Path) -> Result<()> {
@@ -134,8 +234,11 @@ pub fn update(site: &Path, previous: Option<&Path>, output: &Path) -> Result<()>
             }
         }
     }
-    for e in state.events.values_mut().filter(|e| e.known.is_none()) {
-        market.settle_event(e);
+    for e in state.events.values_mut() {
+        market.attach_shape(e);
+        if e.known.is_none() {
+            market.settle_event(e);
+        }
     }
     let rows: Vec<_> = state.events.values().collect();
     let frozen = policy();
@@ -196,9 +299,17 @@ pub fn update(site: &Path, previous: Option<&Path>, output: &Path) -> Result<()>
         next: forecast,
         previously_forecast: metrics(&predeclared, Rule::All, market.as_of),
         first_saved_forecast: state.forecasts.keys().next(),
+        models: crate::online_models::refresh(&mut state.models, &rows, market.as_of, issued_now()),
+        independent: state
+            .independent
+            .update(site, &market, issued_now(), &rows)?,
     };
     fs::create_dir_all(output)?;
     fs::write(output.join("研究进展.md"), markdown(&report))?;
+    fs::write(
+        output.join("当日观察名单.md"),
+        watchlist(&state, market.as_of),
+    )?;
     fs::write(
         output.join("forward.json"),
         serde_json::to_vec_pretty(&report)?,

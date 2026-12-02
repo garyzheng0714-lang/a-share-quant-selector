@@ -8,6 +8,8 @@ use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::Path;
 
+pub mod contrast;
+
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_reader(BufReader::new(File::open(path)?))
         .map_err(|err| format!("{}: {err}", path.display()).into())
@@ -24,11 +26,17 @@ struct Bar {
 
 impl Bar {
     fn valid(self) -> bool {
-        self.volume > 0.0
-            && self.low > 0.0
-            && self.low <= self.open.min(self.close)
-            && self.high >= self.open.max(self.close)
+        valid_bar(&[self.open, self.close, self.low, self.high, self.volume])
     }
+}
+
+pub(crate) fn valid_bar(bar: &[f64; 5]) -> bool {
+    let [open, close, low, high, volume] = *bar;
+    bar.iter().all(|v| v.is_finite())
+        && volume > 0.0
+        && low > 0.0
+        && low <= open.min(close)
+        && high >= open.max(close)
 }
 
 #[derive(Deserialize)]
@@ -228,6 +236,26 @@ impl Market {
         event.known = result.known;
         event.status = result.status.into();
     }
+
+    pub fn attach_shape(&self, event: &mut Event) {
+        if event.shape.is_some() {
+            return;
+        }
+        let Some(bars) = self.quotes.get(&event.code) else {
+            return;
+        };
+        let mut window: Vec<_> = bars.range(..=event.date).rev().take(21).collect();
+        if window.len() != 21
+            || *window[0].0 != event.date
+            || window.iter().any(|(_, b)| !b.valid())
+        {
+            return;
+        }
+        window.reverse();
+        let prices: Vec<_> = window.iter().map(|(_, b)| b.close.ln()).collect();
+        let volumes: Vec<_> = window.iter().map(|(_, b)| b.volume).collect();
+        event.shape = crate::features::shape(&prices, &volumes);
+    }
 }
 
 #[derive(Deserialize)]
@@ -293,6 +321,7 @@ pub fn read_day(
             benchmark: None,
             known: None,
             status: "pending".into(),
+            shape: None,
         });
     }
     let codes: BTreeSet<_> = events.iter().map(|e| &e.code).collect();

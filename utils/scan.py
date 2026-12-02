@@ -27,6 +27,10 @@ def _tradable(name: str) -> bool:
     return not (name.startswith(("ST", "*ST")) or "退" in name)
 
 
+def selection_pool(codes, names) -> list[str]:
+    return [code for code in codes if _tradable(names.get(code, ""))]
+
+
 def cache_dir(store: Store) -> Path:
     return store.data_dir / "factor_cache"
 
@@ -106,7 +110,7 @@ def scan(store: Store, date: str = "", workers: int | None = None) -> dict:
     if not trade_date:
         return {"available": False, "reason": "本地无行情数据"}
     names = store.names()
-    codes = [c for c in store.list_stocks() if _tradable(names.get(c, ""))]
+    codes = selection_pool(store.list_stocks(), names)
     workers = workers or int(os.environ.get("QUANT_SCAN_WORKERS", "2"))
     buckets: dict[str, list] = {k: [] for k in FACTOR_REGISTRY}
     valid = 0

@@ -17,6 +17,8 @@ pub struct Event {
     pub benchmark: Option<f64>,
     pub known: Option<Date>,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<[f64; 4]>,
 }
 
 /// Choose the first observable signal before looking at any execution outcome.
@@ -81,7 +83,7 @@ impl Rule {
     }
 }
 
-type MonthTotals = BTreeMap<(i32, u32), (usize, f64)>;
+pub(crate) type MonthTotals = BTreeMap<(i32, u32), (usize, f64)>;
 
 fn add_month(groups: &mut MonthTotals, date: Date, value: f64) {
     let group = groups.entry((date.year(), date.month())).or_default();
@@ -90,7 +92,7 @@ fn add_month(groups: &mut MonthTotals, date: Date, value: f64) {
 }
 
 /// Ratio of sums, with a delete-one-calendar-month jackknife. Unit is percentage points.
-fn interval(groups: &MonthTotals) -> Option<[f64; 2]> {
+pub(crate) fn interval(groups: &MonthTotals) -> Option<[f64; 2]> {
     if groups.len() < 24 {
         return None;
     }
@@ -111,7 +113,7 @@ fn avg(sum: f64, n: usize) -> Option<f64> {
     (n > 0).then(|| sum / n as f64)
 }
 
-fn quantile(sorted: &[f64], fraction: f64) -> Option<f64> {
+pub fn quantile(sorted: &[f64], fraction: f64) -> Option<f64> {
     if sorted.is_empty() {
         return None;
     }
@@ -203,17 +205,25 @@ pub struct Paired {
 
 /// Accepted versus rejected cloud events on the same day, each shared date weighted equally.
 pub fn paired(rows: &[&Event], rule: Rule, as_of: Date) -> Paired {
+    paired_by(rows, as_of, |e| rule.accepts(e))
+}
+
+pub fn paired_by(rows: &[&Event], as_of: Date, accepted: impl Fn(&Event) -> bool) -> Paired {
     let mut daily: BTreeMap<Date, [(usize, usize); 2]> = BTreeMap::new();
     for e in rows {
         if e.date > as_of || !e.known.is_some_and(|d| d <= as_of) {
             continue;
         }
         if let Some(net) = e.net {
-            let bucket = &mut daily.entry(e.date).or_default()[usize::from(rule.accepts(e))];
+            let bucket = &mut daily.entry(e.date).or_default()[usize::from(accepted(e))];
             bucket.0 += 1;
             bucket.1 += usize::from(net > 0.0);
         }
     }
+    paired_dates(daily)
+}
+
+pub fn paired_dates(daily: BTreeMap<Date, [(usize, usize); 2]>) -> Paired {
     let mut months = MonthTotals::new();
     for (day, [(n0, w0), (n1, w1)]) in daily {
         if n0 > 0 && n1 > 0 {
@@ -233,7 +243,7 @@ pub fn paired(rows: &[&Event], rule: Rule, as_of: Date) -> Paired {
     }
 }
 
-fn sufficient(m: &Metrics, baseline: &Metrics) -> bool {
+pub fn sufficient(m: &Metrics, baseline: &Metrics) -> bool {
     m.completed >= 150 && m.days >= 60 && m.months >= 24 && m.completed * 20 >= baseline.completed
 }
 
@@ -350,6 +360,7 @@ mod tests {
             benchmark: None,
             known: Some(known.parse().unwrap()),
             status: "ok".into(),
+            shape: None,
         }
     }
 
