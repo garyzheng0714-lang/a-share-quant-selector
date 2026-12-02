@@ -1,0 +1,71 @@
+name: Cloud stair research
+
+on:
+  workflow_run:
+    workflows: [Site]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cloud-stair-research
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取本次发布和上次研究记录
+        env:
+          SITE_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          retry() {
+            for delay in 3 12; do
+              if "$@"; then return 0; fi
+              sleep "$delay"
+            done
+            "$@"
+          }
+          mkdir -p release previous
+          source_run="$SITE_RUN"
+          if [[ -z "$source_run" ]]; then
+            source_run=$(retry gh run list --repo "$GITHUB_REPOSITORY" --workflow site.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          fi
+          retry gh run download "$source_run" --repo "$GITHUB_REPOSITORY" --name github-pages --dir release
+          tar -xf release/artifact.tar -C release ./d
+          previous_runs=$(retry gh run list --repo "$GITHUB_REPOSITORY" --workflow cloud-study.yml --branch main --status success --limit 100 --json databaseId --jq '.[].databaseId')
+          prior=-
+          for run in $previous_runs; do
+            [[ "$run" == "$GITHUB_RUN_ID" ]] && continue
+            completed=$(retry gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq 'any(.jobs[]; .name == "observe" and .conclusion == "success")')
+            if [[ "$completed" == true ]]; then
+              retry gh run download "$run" --repo "$GITHUB_REPOSITORY" --name cloud-stair-observations --dir previous
+              test -s previous/state.json
+              prior=previous/state.json
+              break
+            fi
+          done
+          echo "PRIOR_STATE=$prior" >> "$GITHUB_ENV"
+      - name: 随新行情结算并保存当时的判断
+        run: |
+          cargo run --locked --release --manifest-path research/cloud_stair/Cargo.toml -- forward release/d "$PRIOR_STATE" results
+          cat results/研究进展.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloud-stair-observations
+          path: results/
+          if-no-files-found: error
+          retention-days: 90

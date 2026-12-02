@@ -1,8 +1,10 @@
 # QSelect · A 股因子选股
 
-一个纯匹配的选股工具：盘后抓全市场日线，用 29 个通达信口径的因子逐只匹配，网页上点因子就出股票，点股票看 K 线。没有回测、没有模型、没有 AI、没有数据库。1 核 1G 的机器绰绰有余（全市场扫描峰值内存约 100 MB）。
+盘后抓全市场日线，用 29 个通达信口径的因子逐只匹配。网页上点因子就出股票，点股票看 K 线。全市场扫描峰值内存约 100 MB。
 
 研究工具，不构成投资建议。
+
+云阶另有独立的历史研究和盘后跟踪。每次网站发布后结算到期的形态，记录下一次观察采用的条件。打开最近一次成功运行即可查看五日胜率、样本数和平均扣费收益。[盘后研究进展](https://github.com/garyzheng0714-lang/a-share-quant-selector/actions/workflows/cloud-study.yml)　[研究口径与复算方法](research/cloud_stair/protocol.md)
 
 线上：https://garyzheng0714-lang.github.io/a-share-quant-selector/ （GitHub Pages，没有服务器）。
 
