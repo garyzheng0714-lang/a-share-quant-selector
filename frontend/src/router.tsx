@@ -8,11 +8,13 @@ const StockDetailPage = lazy(() => import("@/pages/stock-detail").then((module) 
 
 function PageFallback() {
   return (
-    <div className="space-y-4 py-6" aria-label="页面加载中" role="status">
-      <Skeleton className="h-9 w-80 max-w-full" />
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[360px_1fr]">
-        <Skeleton className="h-[420px] w-full rounded-xl" />
-        <Skeleton className="h-[420px] w-full rounded-xl" />
+    <div className="flex flex-1 flex-col" aria-label="页面加载中" role="status">
+      <div className="h-12 border-b border-border" />
+      <div className="mx-auto w-full max-w-[640px] space-y-3 px-4 pt-4">
+        <Skeleton className="h-8 w-full rounded-lg" />
+        <Skeleton className="h-14 w-full rounded-lg" />
+        <Skeleton className="h-14 w-full rounded-lg" />
+        <Skeleton className="h-14 w-full rounded-lg" />
       </div>
     </div>
   );

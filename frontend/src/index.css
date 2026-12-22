@@ -1056,6 +1056,7 @@
   --muted-foreground: #A3A3A3;
   --accent: #525252;
   --accent-foreground: #F5F5F5;
+  --destructive: #FF948A;
   --input: #404040;
   --ring: #404040;
   --border: color-mix(in oklab, var(--foreground) 12%, transparent);
@@ -1080,23 +1081,15 @@
 }
 
 @layer components {
-  .stock-rail {
-    --active: color-mix(in srgb, var(--fluid-accent) 23%, var(--background));
-    --selected-name: color-mix(in srgb, var(--fluid-accent) 64%, black);
+  .selected-stock-row {
+    --muted-foreground: #404A54;
+    --bull: #A61C12;
+    --bear: #0B5E2A;
   }
-  .dark .stock-rail {
-    --active: color-mix(in srgb, var(--fluid-accent) 37%, var(--background));
-    --selected-name: color-mix(in srgb, var(--fluid-accent) 32%, white);
-  }
-  .stock-rail [aria-current="true"] {
-    --muted-foreground: #545454;
-    --bull: #B72415;
-    --bear: #0F6C32;
-  }
-  .dark .stock-rail [aria-current="true"] {
-    --muted-foreground: #C0C9D3;
-    --bull: #FF9C96;
-    --bear: #4ADE80;
+  .dark .selected-stock-row {
+    --muted-foreground: #DCE6F2;
+    --bull: #FFD0CC;
+    --bear: #86EFAC;
   }
   .text-bull {
     color: var(--bull);
