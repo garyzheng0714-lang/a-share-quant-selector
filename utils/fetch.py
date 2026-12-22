@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import date
 
 import pandas as pd
 import requests
@@ -111,7 +111,8 @@ def _parse_klines(payload: object, market_code: str) -> list:
     if isinstance(data, dict):
         stock = data.get(market_code, {})
         if isinstance(stock, dict):
-            return stock.get("qfqday") or stock.get("day") or []
+            # 没有除权记录的股票可能只返回 day。明确返回了空复权序列时不可改用原价。
+            return stock.get("qfqday", stock.get("day")) or []
     return []
 
 
@@ -134,42 +135,64 @@ def _records(klines: list) -> pd.DataFrame:
     return df
 
 
-def fetch_recent(code: str, days: int = 12) -> pd.DataFrame:
-    """最近 N 个交易日的前复权日线（增量更新用）。失败返回空表."""
-    market_code = _market(code)
+def _closed_page(code: str, end: date, size: int) -> pd.DataFrame:
+    symbol = _market(code)
+    payload = _kline_get(f"{symbol},day,,{end},{size},qfq")
+    page = _records(_parse_klines(payload, symbol))
+    if page.empty:
+        return page
+    page = page.loc[page.date <= pd.Timestamp(end)].sort_values("date")
+    if page.date.duplicated().any() or page.isna().any().any():
+        raise ValueError("日线有重复或空值")
+    return page
+
+
+def _changed(prior: pd.DataFrame, recent: pd.DataFrame) -> bool:
+    """除权会改写重叠区间的旧价格。不能仅凭最新一根 K 线判断。"""
+    prices = ["open", "high", "low", "close"]
+    shared = prior.merge(recent, on="date", suffixes=("_old", ""))
+    return shared.empty or any((shared[c + "_old"] != shared[c]).any() for c in prices)
+
+
+def fetch_closed_bars(
+    code: str, prior: pd.DataFrame, *, through: date, years: int, full: bool
+) -> pd.DataFrame:
+    """先在内存核对前复权口径和日期覆盖，再交给更新器一次合并。"""
     try:
-        payload = _kline_get(f"{market_code},day,,,{min(days, 1000)},qfq")
-        return _records(_parse_klines(payload, market_code))
-    except Exception as exc:
-        logger.debug("增量抓取 %s 失败: %s", code, exc)
-        return pd.DataFrame()
-
-
-def fetch_history(code: str, years: int = 3) -> pd.DataFrame:
-    """分页抓取 N 年前复权日线（首次入库用）。窗口不完整返回空表."""
-    market_code = _market(code)
-    start = (datetime.now() - timedelta(days=365 * years)).strftime("%Y-%m-%d")
-    page_size = 640
-    cursor = ""
-    frames: list[pd.DataFrame] = []
-    for _ in range(years * 252 // page_size + 2):
-        try:
-            payload = _kline_get(f"{market_code},day,,{cursor},{page_size},qfq")
-            page = _records(_parse_klines(payload, market_code))
-        except Exception as exc:
-            logger.debug("历史抓取 %s 失败: %s", code, exc)
-            return pd.DataFrame()
+        start = (
+            pd.Timestamp(through) - pd.DateOffset(years=years) if prior.empty else prior.date.min()
+        )
+        full = full or prior.empty
+        page = _closed_page(code, through, 800 if full else 200)
         if page.empty:
-            break
-        frames.append(page)
-        earliest = page["date"].min()
-        if earliest <= pd.Timestamp(start) or len(page) < page_size:
-            break
-        cursor = (earliest - timedelta(days=1)).strftime("%Y-%m-%d")
-    if not frames:
+            return page
+        if not full:
+            full = _changed(prior, page)
+        pages = [page]
+        # 分页上限由接口决定。两页保留一个共同交易日，防止不同复权口径拼接。
+        while full and page.date.min() > start:
+            if prior.empty and len(page) < 640:
+                break  # 首次入库，上市时间短
+            edge = page.iloc[0]
+            older = _closed_page(code, edge.date.date(), 800)
+            if older.empty or older.date.min() >= edge.date:
+                if prior.empty:
+                    break
+                raise ValueError("无法回溯至旧日线起点")
+            if older.date.max() != edge.date or _changed(page.iloc[:1], older):
+                raise ValueError("前复权分页衔接不一致")
+            pages.append(older.iloc[:-1])
+            page = older
+        result = pd.concat(pages, ignore_index=True)
+        result = result.loc[result.date >= start]
+        if not prior.empty:
+            required = prior if full else prior.loc[prior.date >= result.date.min()]
+            if result.empty or not required.date.isin(result.date).all():
+                raise ValueError("返回的历史日线缺少已知交易日")
+        return result
+    except Exception as exc:
+        logger.warning("前复权日线 %s 截至 %s 核对失败，保留旧记录: %s", code, through, exc)
         return pd.DataFrame()
-    df = pd.concat(frames, ignore_index=True).drop_duplicates("date")
-    return df[df["date"] >= pd.Timestamp(start)].sort_values("date", ascending=False)
 
 
 _SINA_HQ = "http://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center."

@@ -6,7 +6,7 @@ name: Site
 on:
   schedule:
     - cron: "40 7 * * 1-5" # 北京时间 15:40，收盘后
-  workflow_run: # 代码改动：CI 通过后只重新扫描、发布，不抓行情
+  workflow_run: # 代码改动：CI 通过后核对旧缓存、重新扫描并发布
     workflows: [CI]
     types: [completed]
     branches: [main]
@@ -69,7 +69,7 @@ jobs:
           QUANT_SCAN_WORKERS: "4"
         run: |
           if [ "${{ github.event_name }}" = workflow_run ] && [ -n "${{ steps.restore.outputs.cache-matched-key }}" ]; then
-            python updater.py --scan-only
+            python updater.py --repair-cache
           else
             python updater.py
           fi

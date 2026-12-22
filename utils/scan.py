@@ -30,13 +30,17 @@ def cache_dir(store: Store) -> Path:
 def cache_dates(store: Store) -> list[str]:
     """已有缓存的交易日（新→旧）."""
     return sorted(
-        (p.stem for p in cache_dir(store).glob("*.json") if _DATE_RE.match(p.stem)),
+        (
+            p.stem
+            for p in cache_dir(store).glob("*.json")
+            if _DATE_RE.match(p.stem) and p.stem <= store.through.isoformat()
+        ),
         reverse=True,
     )
 
 
 def load_cache(store: Store, date: str) -> dict:
-    if not _DATE_RE.match(date or ""):
+    if not _DATE_RE.match(date or "") or date > store.through.isoformat():
         return {}
     path = cache_dir(store) / f"{date}.json"
     if not path.exists():

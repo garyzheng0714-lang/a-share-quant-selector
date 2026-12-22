@@ -16,16 +16,26 @@ import os
 import re
 import threading
 import time
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 ANCHOR_CODES = ("000001", "600030", "600036", "600519")
 _CODE_RE = re.compile(r"^\d{6}$")
+TZ = ZoneInfo("Asia/Shanghai")
+
+
+def closed_through(now: datetime | None = None) -> date:
+    """与盘后任务一致，等到北京时间 15:35。非交易日只使用接口实际返回的日期。"""
+    local = datetime.now(TZ) if now is None else now.astimezone(TZ)
+    return (local - timedelta(hours=15, minutes=35)).date()
 
 
 class Store:
-    def __init__(self, data_dir: str | Path | None = None):
+    def __init__(self, data_dir: str | Path | None = None, *, through: date | None = None):
+        self.through = through or closed_through()
         self.data_dir = Path(data_dir or os.environ.get("QUANT_DATA_DIR", "data"))
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._json_cache: dict[str, tuple[float, dict]] = {}
@@ -35,11 +45,22 @@ class Store:
     def stock_path(self, code: str) -> Path:
         return self.data_dir / code[:2] / f"{code}.csv"
 
-    def read_stock(self, code: str, nrows: int | None = None) -> pd.DataFrame:
+    def _read_stock(self, code: str, nrows: int | None = None) -> pd.DataFrame:
         path = self.stock_path(code)
         if not path.exists() or path.stat().st_size == 0:
             return pd.DataFrame()
         return pd.read_csv(path, parse_dates=["date"], nrows=nrows)
+
+    def read_stock(self, code: str, nrows: int | None = None) -> pd.DataFrame:
+        """扫描和导出共用收盘边界。历史缓存即便夹有盘中行，也不能进入图表。"""
+        df = self._read_stock(code, nrows)
+        end = pd.Timestamp(self.through)
+        if df.empty or df["date"].iloc[0] <= end:
+            return df
+        if nrows is not None:
+            df = self._read_stock(code)
+        closed = df.loc[df["date"] <= end].reset_index(drop=True)
+        return closed if nrows is None else closed.head(nrows)
 
     def write_stock(self, code: str, df: pd.DataFrame) -> Path:
         path = self.stock_path(code)
@@ -51,7 +72,7 @@ class Store:
         return path
 
     def update_stock(self, code: str, new_df: pd.DataFrame) -> Path:
-        old = self.read_stock(code)
+        old = self._read_stock(code)
         if old.empty:
             return self.write_stock(code, new_df)
         return self.write_stock(code, pd.concat([old, new_df], ignore_index=True))
