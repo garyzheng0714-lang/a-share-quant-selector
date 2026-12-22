@@ -93,6 +93,14 @@ class PullbackBook:
         return snapshots
 
 
+def ma60_differences(close):
+    """返回 20 日均价、收盘价相对 60 日均价的差值，单位为 1/60 分。"""
+    # 日线精确到分。交叉相乘，不对均线本身取整，也不让浮点尾差把相等判成高于。
+    cents = np.rint(close[-60:] * 100).astype(np.int64)
+    sum60 = cents.sum(axis=0)
+    return cents[-20:].sum(axis=0) * 3 - sum60, cents[-1] * 60 - sum60
+
+
 def rank_pullbacks(close, hands):
     """过去 5 天回调、20 日线高于 60 日线，沿用回测的成交额、动量和波动排名。"""
     if len(close) < 150:
@@ -116,12 +124,12 @@ def rank_pullbacks(close, hands):
     ix = np.flatnonzero(ok)
     if len(ix) < 100:
         return {}, None, len(ix)
-    mid = close[-60:, ix].mean(0)
-    breadth = float((close[-1, ix] > mid).mean())
+    trend, distance = ma60_differences(close[-60:, ix])
+    breadth = float((distance > 0).mean())
     cols = np.column_stack((-amount[ix], momentum[ix], -change[ix] / sigma[ix], -sigma[ix]))
     rank = pd.DataFrame(cols).rank(method="average", pct=True).to_numpy()
     score = 2 * rank[:, 0] + rank[:, 1] + rank[:, 2] + rank[:, 3]
-    chosen = np.flatnonzero((change[ix] < 0) & (close[-20:, ix].mean(0) > mid))
+    chosen = np.flatnonzero((change[ix] < 0) & (trend > 0))
     ranked = chosen[np.argsort(-score[chosen], kind="stable")]
     # 只换算显示单位，入选与排序始终使用舍入前的原始分数。
     details = {}

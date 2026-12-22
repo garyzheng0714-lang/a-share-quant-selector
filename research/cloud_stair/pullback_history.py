@@ -19,6 +19,28 @@ ARCHIVE = Path(__file__).with_name("pullback_history.json")
 RADIUS = np.array([4000, 2000, 2000, 2000])
 
 
+def _matched_trades(day, ranked, symbols, indices, price, trades):
+    """独立模拟逐笔按代码对齐。只允许排除旧表中经核实两条均线相等的记录。"""
+    from strategy.factors.pullback_family import ma60_differences
+
+    current = {symbols[j]: score for j, score in ranked.items()}
+    matched = []
+    for trade in trades:
+        code = trade.股票代码
+        if code not in current:
+            if code in indices:
+                prices = price[-60:, indices[code]]
+                if np.isfinite(prices).all() and ma60_differences(prices)[0] == 0:
+                    continue
+            raise ValueError(f"历史信号无法核实 {day} {code}")
+        if current[code]["total"] != trade.评分:
+            raise ValueError(f"历史评分不一致 {day} {code}")
+        matched.append(trade)
+    if [trade.股票代码 for trade in matched] != list(current):
+        raise ValueError(f"历史候选缺失或排名不一致 {day}")
+    return zip(current.values(), matched, strict=True)
+
+
 def compile_history(folder: Path, volumes: Path) -> dict:
     """把已完成的全量独立回放与当时的形态分逐项对齐。历史研究依赖只在重建时使用。"""
     import io
@@ -50,20 +72,36 @@ def compile_history(folder: Path, volumes: Path) -> dict:
     if events.empty or events.duplicated(["信号日", "股票代码"]).any():
         raise ValueError("全量历史信号缺失或重复")
     cutoff = int(flags.日期.max())
-    rows = []
-    for day, group in events.groupby("信号日"):
-        t = int(days.searchsorted(day))
-        if t < 149 or days[t] != day:
-            raise ValueError(f"行情日期不完整 {day}")
+    indices = {code: i for i, code in enumerate(symbols)}
+    grouped = {day: group.sort_values("名次") for day, group in events.groupby("信号日")}
+
+    def snapshot(t):
         w = slice(t - 149, t + 1)
         price = close[w].copy()
         changed = factors[:, t - 149] != factors[:, t]
         col = price[:, changed] * factors[changed, w].T / factors[changed, t]
         price[:, changed] = np.fromiter((round(float(x), 2) for x in col.flat), float, col.size).reshape(col.shape)
-        ranked, _, _ = rank_pullbacks(price, hands[w])
-        for (j, score), trade in zip(ranked.items(), group.sort_values("名次").itertuples(), strict=True):
-            if symbols[j] != trade.股票代码 or score["total"] != trade.评分:
-                raise ValueError(f"历史候选与网页形态排名不一致 {day} {trade.股票代码}")
+        ranked, width, _ = rank_pullbacks(price, hands[w])
+        return ranked, width, price
+
+    # 由观察期交易日出发重算宽度，不能只遍历旧逐笔表，否则发现不了漏掉的整天。
+    rows = []
+    widths = {}
+    for day in flags.loc[valid, "日期"]:
+        t = int(days.searchsorted(day))
+        if t < 154 or t >= len(days) or days[t] != day:
+            raise ValueError(f"行情日期不完整 {day}")
+        ranked, width, price = snapshot(t)
+        widths[t] = width
+        if width is None or width <= 0.4:
+            continue
+        if t - 5 not in widths:
+            widths[t - 5] = snapshot(t - 5)[1]
+        previous = widths[t - 5]
+        if previous is None or width <= previous:
+            continue
+        trades = grouped[day].itertuples() if day in grouped else ()
+        for score, trade in _matched_trades(day, ranked, symbols, indices, price, trades):
             if trade.状态 != "完成":
                 continue
             if not (day < trade.买入日 < trade.卖出日 <= cutoff) or not np.isclose(

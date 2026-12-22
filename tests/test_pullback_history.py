@@ -1,10 +1,12 @@
 """相似信号只使用同口径、评分日之前已经平仓的样本。"""
 
 import json
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-from research.cloud_stair.pullback_history import attach_history
+from research.cloud_stair.pullback_history import _matched_trades, attach_history
 
 
 def score_on(day, parts=(35, 17, 18, 16)):
@@ -58,3 +60,24 @@ def test_reference_matches_independent_ledger():
     assert (h["count"], h["wins"], h["days"]) == (73, 46, 51)
     assert h["mean_pct"] == pytest.approx(2.6806)
     assert h["worst_pct"] == pytest.approx(-8.7335646)
+
+
+def test_replay_excludes_only_verified_ties_and_keeps_trade_identity():
+    symbols = ["AA", "BB", "CC"]
+    indices = {s: i for i, s in enumerate(symbols)}
+    prices = np.full((60, 3), 6.61)
+    prices[0, [0, 2]] -= 0.01
+    ranked = {0: {"total": 80}, 2: {"total": 70}}
+    trades = [SimpleNamespace(股票代码=c, 评分=s) for c, s in zip(symbols, (80, 75, 70), strict=True)]
+
+    def match(records):
+        return list(_matched_trades(20261217, ranked, symbols, indices, prices, records))
+
+    assert [trade.股票代码 for _, trade in match(trades)] == ["AA", "CC"]
+    with pytest.raises(ValueError, match="缺失或排名"):
+        match(trades[:2])
+    with pytest.raises(ValueError, match="缺失或排名"):
+        match(trades[::-1])
+    prices[0, 1] += 0.01
+    with pytest.raises(ValueError, match="无法核实"):
+        match(trades)

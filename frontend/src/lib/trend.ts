@@ -117,16 +117,19 @@ export function market(day?: TrendDay, values?: Map<string, number>) {
     const value = values?.get(date);
     return value && value > 0 && Number.isFinite(value) ? value : null;
   });
-  function average(seq: (number | null)[]) {
-    if (seq.length !== 20 || seq.includes(null)) return null;
-    return seq.reduce<number>((sum, v) => sum + (v ?? 0), 0) / 20;
+  function positionAtClose(seq: (number | null)[]) {
+    if (seq.length !== 20 || !seq.every((v): v is number => v != null)) return null;
+    // 指南针原表最细到万分之一。按原始单位求和，显示用的均值不参与判定。
+    const units = seq.map((v) => Math.round(v * 10_000));
+    const total = units.reduce((sum, v) => sum + v, 0);
+    return { ma: total / (20 * 10_000), above: units[19] * 20 > total };
   }
   const close = closes.at(-1);
-  const ma = average(closes.slice(-20));
-  const prior = average(closes.slice(-21, -1));
-  const yesterday = closes.at(-2);
-  const active = close != null && ma != null ? close > ma : null;
-  const weak = active === false && prior != null && yesterday != null && yesterday <= prior;
+  const today = positionAtClose(closes.slice(-20));
+  const prior = positionAtClose(closes.slice(-21, -1));
+  const ma = today?.ma ?? null;
+  const active = today?.above ?? null;
+  const weak = active === false && prior?.above === false;
   const days = sessions.map((date, i) => {
     const a = closes[i - 1], b = closes[i];
     // 仅消除浮点误差，不以显示用的两位小数判定阈值。

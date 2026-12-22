@@ -6,6 +6,8 @@
 
 选股页默认显示顺势回调。收盘价低于 5 个交易日前、20 日均线高于 60 日均线且通过流动性等基础筛选的股票全部列出，按形态分排序，数量随当天行情变化。市场宽度和指南针活跃市值只供核对，不改变候选名单。形态分不代表盈利概率。
 
+日线按分求和。近 20 日收盘价总和的 3 倍必须严格大于近 60 日总和，等于时排除。市场宽度只计收盘价的 60 倍严格大于近 60 日总和的股票。活跃市值按原表的四位小数核对，等于 20 日均线时也不算站上。页面显示的舍入值都不参与比较。
+
 静态导出时可用 `--active-csv` 指定含 `date,close` 的活跃市值日线，日期按升序排列。缺失部分可在网页上手动核对，刷新即清空。历史对照只统计信号日前已平仓、满足市场条件和四日观察期的相似样本，不限制每日名次。
 
 云阶另有独立的历史研究和盘后跟踪。两种概率模型用已结算的云阶信号学习，同时跟踪全股票池的超跌收回。每次盘后发布都保存当时的判断，后续行情结算五日胜率和扣费收益。[盘后研究进展](https://github.com/garyzheng0714-lang/a-share-quant-selector/actions/workflows/cloud-study.yml)　[研究口径与复算方法](research/cloud_stair/protocol.md)
@@ -51,5 +53,6 @@ cd frontend && npm ci && npm run dev # http://localhost:3000
 
 ```bash
 python -m pytest -q
+node --experimental-strip-types --test frontend/tests/market.test.mjs
 cd frontend && npm run lint && npm run build
 ```

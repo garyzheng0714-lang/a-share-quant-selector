@@ -35,6 +35,31 @@ def test_rank_requires_contiguous_history_and_enough_tradable_stocks():
     assert rank_pullbacks(close, hands) == ({}, None, 99)
 
 
+def test_equal_moving_averages_are_not_an_uptrend():
+    # 20 日、60 日均价都恰好为 6.61 元。只动第 21 天一分钱，方向必须随之改变。
+    cents = np.full((150, 102), 661)
+    cents[-20::2] += 4
+    cents[-19::2] -= 4
+    cents[-21, 0] -= 1
+    cents[-21, 1] += 1
+    scores, _, count = rank_pullbacks(cents / 100, np.full_like(cents, 100_000))
+    assert count == 102
+    assert list(scores) == [0]
+    assert scores[0]["candidates"] == 1
+
+
+def test_close_equal_to_ma60_does_not_count_towards_breadth():
+    # 收盘 7.77 元。均线与收盘的最小差值是 1/60 分，不能先把均线四舍五入。
+    cents = np.full((150, 100), 777)
+    cents[-20:-2:2] += 5
+    cents[-19:-2:2] -= 5
+    cents[-60, :40] -= 1
+    cents[-60, 40] += 1
+    _, breadth, count = rank_pullbacks(cents / 100, np.full_like(cents, 100_000))
+    assert count == 100
+    assert breadth == 0.40
+
+
 def test_picks_and_spark_ignore_later_price_and_missing_lines():
     close, hands = quotes()
     dates = pd.bdate_range("2025-01-01", periods=157).strftime("%Y-%m-%d").tolist()
