@@ -23,6 +23,9 @@ export default defineConfig(() => ({
           if (id.includes("echarts") || id.includes("zrender")) {
             return "echarts";
           }
+          if (id.includes("motion") || id.includes("framer-motion")) {
+            return "motion";
+          }
         },
       },
     },

@@ -4,6 +4,10 @@
 
 研究工具，不构成投资建议。
 
+选股页默认显示顺势回调。收盘价低于 5 个交易日前、20 日均线高于 60 日均线且通过流动性等基础筛选的股票全部列出，按形态分排序，数量随当天行情变化。市场宽度和指南针活跃市值只供核对，不改变候选名单。形态分不代表盈利概率。
+
+静态导出时可用 `--active-csv` 指定含 `date,close` 的活跃市值日线，日期按升序排列。缺失部分可在网页上手动核对，刷新即清空。历史对照只统计信号日前已平仓、满足市场条件和四日观察期的相似样本，不限制每日名次。
+
 云阶另有独立的历史研究和盘后跟踪。两种概率模型用已结算的云阶信号学习，同时跟踪全股票池的超跌收回。每次盘后发布都保存当时的判断，后续行情结算五日胜率和扣费收益。[盘后研究进展](https://github.com/garyzheng0714-lang/a-share-quant-selector/actions/workflows/cloud-study.yml)　[研究口径与复算方法](research/cloud_stair/protocol.md)
 
 线上：https://garyzheng0714-lang.github.io/a-share-quant-selector/ （GitHub Pages，没有服务器）。
@@ -17,7 +21,7 @@
 | `strategy/factors/` | 29 个因子（B1 系 / 知行系 / 动量系 / 三度系 / 生命线系）与常用组合 `PRESETS` |
 | `strategy/factor_lib.py`, `strategy/tdx.py` | 单股指标缓存与通达信基础函数 |
 | `utils/store.py` | CSV + JSON 存储；`utils/fetch.py` 抓取；`utils/scan.py` 扫描；`utils/kline.py` K 线 |
-| `frontend/` | React + Astryx：`/select` 选股工作台，`/stock/:code` K 线 |
+| `frontend/` | React 和 Fluid Functionalism。用 `/select` 筛选股票，在 `/stock/:code` 查看 K 线和策略命中日 |
 
 数据目录 `data/`（环境变量 `QUANT_DATA_DIR`）：`{前两位}/{code}.csv` 日线、`stock_names.json`、`stock_industry.json`、`stock_market_cap.json`、`factor_cache/{date}.json`。
 

@@ -1,0 +1,14 @@
+{
+  "output": "./icons.tsx",
+  "fluid": true,
+  "icons": {
+    "ChevronLeft": "chevron-left",
+    "ChevronUp": "chevron-up",
+    "CircleCheck": "circle-check",
+    "ExternalLink": "external-link",
+    "Layers": "layers",
+    "List": "list",
+    "Refresh": "refresh",
+    "TrendingUp": "trending-up"
+  }
+}

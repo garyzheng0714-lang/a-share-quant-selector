@@ -1,33 +1,51 @@
-import { useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "@/lib/spa-router";
-import { Badge } from "@astryxdesign/core/Badge";
-import { Banner } from "@astryxdesign/core/Banner";
-import { Button } from "@astryxdesign/core/Button";
-import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
-import { EmptyState } from "@astryxdesign/core/EmptyState";
-import { Heading } from "@astryxdesign/core/Heading";
-import { Icon } from "@astryxdesign/core/Icon";
-import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
-import { Selector } from "@astryxdesign/core/Selector";
-import { Table, pixel, proportional, type TableColumn } from "@astryxdesign/core/Table";
-import { Text } from "@astryxdesign/core/Text";
-import { TextInput } from "@astryxdesign/core/TextInput";
-import { ToggleButton } from "@astryxdesign/core/ToggleButton";
-import { Token } from "@astryxdesign/core/Token";
-import { type ComposeHit, type ComposeJoin, type FactorMeta, type FactorPreset, type SignalStock } from "@/lib/api";
-import { useFactorCompose, useFactors } from "@/lib/hooks";
-import { useAppStore } from "@/lib/store";
+import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsItem } from "@/components/ui/tabs";
+import { Tooltip } from "@/components/ui/tooltip";
+import { FluidHoverHighlight } from "@/components/fluid-hover-highlight";
+import { Close, Filter, Layers, Search } from "@/components/icons";
+import { StockView } from "@/components/charts/stock-view";
+import { useFluidHover, useRegisterFluidHoverItem } from "@/hooks/use-fluid-hover";
+import { Link, useSearchParams } from "@/lib/spa-router";
+import { type ComposeHit, type ComposeJoin } from "@/lib/api";
+import { composeCodes } from "@/lib/compose";
+import { fontWeights } from "@/lib/font-weight";
+import { useCandidates, useFactors } from "@/lib/hooks";
+import { useShape } from "@/lib/shape-context";
+import { typeClass } from "@/lib/size-context";
+import { spring } from "@/lib/springs";
+import {
+  needleKey,
+  needlePreset,
+  position,
+  preset,
+  pullback,
+  zones,
+  type Lines,
+  type ScoreHistory,
+} from "@/lib/trend";
+import { cn } from "@/lib/utils";
+import { HistoryNote, HistoryRate, NetReturn } from "./score";
 
-type SortKey = "streak" | "vol" | "pct";
+const PAGE_SIZE = 300;
+const ALL_INDUSTRY = "__all__";
+const narrow = typeof window !== "undefined" ? window.matchMedia("(max-width:960px)") : null;
 
-const MAX_RESULTS = 300;
-
-function toNavStocks(hits: ComposeHit[]): SignalStock[] {
-  return hits.map((hit) => ({ code: hit.code, name: hit.name, industry: hit.industry }));
+function listen(callback: () => void) {
+  if (!narrow) return () => {};
+  narrow.addEventListener("change", callback);
+  return () => narrow.removeEventListener("change", callback);
 }
 
 function pctClass(value: number | null) {
-  if (value === null || value === 0) return "text-ink-muted";
+  if (value === null || value === 0) return "text-muted-foreground";
   return value > 0 ? "text-bull" : "text-bear";
 }
 
@@ -39,442 +57,1082 @@ function formatPct(value: number | null) {
   return value === null ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
 }
 
-/** 20 日收盘迷你走势：数据可视化元素，颜色跟随首尾涨跌 */
+/** 20 日收盘迷你走势，颜色跟随首尾涨跌 */
 function Sparkline({ values }: { values: number[] }) {
-  if (values.length < 2) return <span className="text-ink-muted">—</span>;
-  const w = 56;
-  const h = 20;
+  const id = useId();
+  if (values.length < 2) {
+    return <span className={cn("text-muted-foreground", typeClass("caption"))}>—</span>;
+  }
+  const w = 74;
+  const h = 30;
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = max - min || 1;
   const points = values
-    .map((v, i) => `${((i / (values.length - 1)) * (w - 2) + 1).toFixed(1)},${(h - 1 - ((v - min) / span) * (h - 2)).toFixed(1)}`)
+    .map(
+      (v, i) =>
+        `${((i / (values.length - 1)) * (w - 2) + 1).toFixed(1)},${(h - 1 - ((v - min) / span) * (h - 2)).toFixed(1)}`,
+    )
     .join(" ");
   const up = values[values.length - 1] >= values[0];
   return (
-    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true" className={up ? "text-bull" : "text-bear"}>
-      <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
+    <svg
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      aria-hidden="true"
+      className={cn("max-w-full shrink-0", up ? "text-bull" : "text-bear")}
+    >
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="currentColor" stopOpacity=".16" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <polygon points={`1,${h} ${points} ${w - 1},${h}`} fill={`url(#${id})`} />
+      <polyline
+        points={points}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
 
-function FactorRow({
-  factor,
-  selected,
-  onToggle,
+function LinesCell({ pair, close }: { pair?: Lines; close: number }) {
+  if (!pair) {
+    return <span className={cn("text-muted-foreground", typeClass("caption"))}>—</span>;
+  }
+  return (
+    <span className="flex flex-col gap-0.5 whitespace-nowrap">
+      <span className={cn("text-foreground", typeClass("body"))}>{position(close, pair)}</span>
+      <span className={cn("inline-flex items-center gap-2 tabular-nums", typeClass("caption"))}>
+        <span className="text-muted-foreground">白 {pair[0].toFixed(2)}</span>
+        <span className="text-dk-gold">黄 {pair[1].toFixed(2)}</span>
+      </span>
+    </span>
+  );
+}
+
+function EmptyNotice({
+  title,
+  description,
+  action,
 }: {
-  factor: FactorMeta;
-  selected: boolean;
-  onToggle: (checked: boolean) => void;
+  title: string;
+  description: string;
+  action?: React.ReactNode;
 }) {
   return (
-    <div className={`strategy-library-row grid grid-cols-[28px_minmax(0,1fr)_40px] ${selected ? "is-active" : ""}`}>
-      <CheckboxInput label={`选择 ${factor.name}`} isLabelHidden value={selected} onChange={onToggle} size="sm" />
-      <Button
-        label={selected ? `取消 ${factor.name}` : `选中 ${factor.name}，直接出结果`}
-        variant="ghost"
-        size="sm"
-        className="min-w-0 w-full min-h-10 h-auto justify-start py-1 text-left"
-        onClick={() => onToggle(!selected)}
+    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-border px-6 py-12 text-center">
+      <p
+        className={cn("text-foreground", typeClass("subtitle"))}
+        style={{ fontVariationSettings: fontWeights.semibold }}
       >
-        <span className="min-w-0" title={factor.name}>
-          <Text type="label" className="block truncate">{factor.name}</Text>
-          <Text type="supporting" className="mt-0.5 block min-w-0 truncate">{factor.plain || factor.desc}</Text>
+        {title}
+      </p>
+      <p className={cn("max-w-[36ch] text-muted-foreground [text-wrap:pretty]", typeClass("body"))}>
+        {description}
+      </p>
+      {action && <div className="mt-2">{action}</div>}
+    </div>
+  );
+}
+
+const RAIL_GRID = "grid grid-cols-[minmax(70px,1.15fr)_minmax(54px,74px)_minmax(66px,0.9fr)_minmax(60px,0.85fr)] items-center gap-2 max-[360px]:gap-1";
+
+interface DesktopRailRowProps {
+  hit: ComposeHit;
+  index: number;
+  selected: boolean;
+  to: string;
+  scored: boolean;
+  pinOnly: boolean;
+  history?: ScoreHistory;
+  registerItem: (index: number, element: HTMLElement | null) => void;
+}
+
+function DesktopRailRow({
+  hit,
+  index,
+  selected,
+  to,
+  scored,
+  pinOnly,
+  history,
+  registerItem,
+}: DesktopRailRowProps) {
+  const rowRef = useRef<HTMLAnchorElement>(null);
+  const shape = useShape();
+  useRegisterFluidHoverItem(registerItem, index, rowRef);
+
+  return (
+    <Link
+      ref={rowRef}
+      to={to}
+      aria-current={selected ? "true" : undefined}
+      aria-label={`查看 ${hit.name} 走势`}
+      className={cn(
+        RAIL_GRID,
+        "relative z-10 px-2.5 py-2.5 text-foreground no-underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fluid-accent transition-colors duration-80",
+        shape.bg,
+        selected && "bg-active",
+      )}
+    >
+      <span className="flex min-w-0 flex-col">
+        <span
+          className={cn("truncate", typeClass("body"), selected ? "text-[var(--selected-name)]" : "text-foreground")}
+          style={{ fontVariationSettings: fontWeights.semibold }}
+        >
+          {hit.name}
         </span>
-      </Button>
-      <span className="w-10 shrink-0 text-right text-xs tabular-nums text-ink-secondary">
-        {factor.today_hits === null ? "—" : factor.today_hits}
+        <span className={cn("text-muted-foreground tabular-nums", typeClass("caption"))}>{hit.code}</span>
       </span>
+
+      <Sparkline values={hit.spark ?? []} />
+
+      <span className="flex flex-col items-end tabular-nums">
+        <span
+          className={cn("text-foreground", typeClass("body"))}
+          style={{ fontVariationSettings: fontWeights.semibold }}
+        >
+          {formatNumber(hit.close)}
+        </span>
+        <span className={cn(typeClass("caption"), pctClass(hit.pct_change))}>{formatPct(hit.pct_change)}</span>
+      </span>
+
+      <span className="flex justify-end tabular-nums">
+        {scored ? (
+          <HistoryRate history={history} />
+        ) : pinOnly ? (
+          <span className="flex flex-col items-end">
+            <span
+              className={cn("text-foreground", typeClass("body"))}
+              style={{ fontVariationSettings: fontWeights.semibold }}
+            >
+              {formatNumber(hit.rsv_short as number, 1)}
+            </span>
+            <span className={cn("text-muted-foreground", typeClass("caption"))}>
+              {formatNumber(hit.rsv_long as number, 1)}
+            </span>
+          </span>
+        ) : (
+          <span
+            className={cn("text-foreground", typeClass("body"))}
+            style={{ fontVariationSettings: fontWeights.semibold }}
+          >
+            {hit.streak} 天
+          </span>
+        )}
+      </span>
+    </Link>
+  );
+}
+
+interface DesktopStockRailProps {
+  items: ComposeHit[];
+  currentCode: string | undefined;
+  params: URLSearchParams;
+  scored: boolean;
+  pinOnly: boolean;
+  hasMore: boolean;
+  onShowMore: () => void;
+}
+
+function DesktopStockRail({
+  items,
+  currentCode,
+  params,
+  scored,
+  pinOnly,
+  hasMore,
+  onShowMore,
+}: DesktopStockRailProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const shape = useShape();
+  const hover = useFluidHover(listRef, { followScroll: true });
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const item = list?.querySelector<HTMLElement>('a[aria-current="true"]');
+    if (!list || !item) return;
+    const offset = item.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    if (offset < 0 || offset + item.offsetHeight > list.clientHeight) {
+      list.scrollTop += offset - (list.clientHeight - item.offsetHeight) / 2;
+    }
+  }, [currentCode]);
+
+  return (
+    <div className="stock-rail sticky top-4">
+      <div
+        className={cn(
+          RAIL_GRID,
+          "mr-4 border-b border-border px-2.5 pb-2 text-muted-foreground",
+          typeClass("caption"),
+        )}
+      >
+        <span>股票</span>
+        <span>20 日走势</span>
+        <span className="text-right">收盘 / 涨跌</span>
+        <span className="text-right">{scored ? "历史胜率" : pinOnly ? "短 / 长线" : "连命中"}</span>
+      </div>
+
+      <div
+        ref={listRef}
+        onMouseMove={hover.handlers.onMouseMove}
+        onMouseLeave={hover.handlers.onMouseLeave}
+        className="relative mt-1.5 flex max-h-[max(12rem,calc(100dvh-288px))] flex-col gap-1.5 overflow-y-auto overscroll-y-none pr-4"
+      >
+        <FluidHoverHighlight hover={hover} className={shape.bg} />
+        {items.map((h, i) => {
+          const url = new URLSearchParams(params);
+          url.set("stock", h.code);
+          url.delete("mark");
+          url.delete("indicator");
+          return (
+            <DesktopRailRow
+              key={h.code}
+              hit={h}
+              index={i}
+              selected={currentCode === h.code}
+              to={`/select?${url}`}
+              scored={scored}
+              pinOnly={pinOnly}
+              history={h.pullback_score?.history}
+              registerItem={hover.registerItem}
+            />
+          );
+        })}
+      </div>
+
+      {hasMore && (
+        <div className="mt-3">
+          <Button type="button" variant="secondary" size="compact" className="w-full" onClick={onShowMore}>
+            显示更多股票
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
 
 export function FactorWorkbench() {
-  const { data: meta, isLoading: metaLoading, error: metaError, mutate: retryMeta } = useFactors();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
-  const setStockNav = useAppStore((state) => state.setStockNav);
-  const [librarySearch, setLibrarySearch] = useState("");
-  const [resultSearch, setResultSearch] = useState("");
-  const [sortKey, setSortKey] = useState<SortKey>("streak");
-  const [industry, setIndustry] = useState("");
+  const { data: meta, isLoading, error, mutate } = useFactors();
+  const mobile = useSyncExternalStore(
+    listen,
+    () => narrow?.matches ?? false,
+    () => false,
+  );
+  const [params, update] = useSearchParams();
+  const [filters, setFilters] = useState(params.has("industry") || params.has("q"));
+  const [library, setLibrary] = useState(false);
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(PAGE_SIZE);
 
-  const factorKeys = useMemo(() => new Set(meta?.factors.map((factor) => factor.key) ?? []), [meta]);
-  const selectedKeys = useMemo(() => {
-    const raw = searchParams.get("strategies")?.split(",").filter(Boolean) ?? [];
-    return raw.filter((key, index) => factorKeys.has(key) && raw.indexOf(key) === index);
-  }, [factorKeys, searchParams]);
-  const join: ComposeJoin = searchParams.get("join") === "or" ? "or" : "and";
-  const date = searchParams.get("date") || undefined;
-  const activePreset = useMemo(() => {
-    if (!meta) return null;
-    return meta.presets.find((preset) =>
-      preset.join === join
-      && preset.keys.length === selectedKeys.length
-      && preset.keys.every((key) => selectedKeys.includes(key)),
-    ) ?? null;
-  }, [join, meta, selectedKeys]);
+  const date = params.get("date") || meta?.trade_date || "";
+  const { day, trend, selected, join, report, zone, search, scored, sort, industry,
+    missingLines, industries, hits } = useCandidates(params, date);
+  const index = report.index;
 
-  const { data: compose, isLoading: composeLoading, error: composeError, mutate: retryCompose } = useFactorCompose(selectedKeys, join, date);
+  const factors = useMemo(
+    () => [
+      { ...pullback, today_hits: index?.hits[date]?.pullback?.length ?? null },
+      ...(meta?.factors ?? []),
+    ],
+    [meta, index, date],
+  );
 
-  const updateParams = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(searchParams);
-    for (const [key, value] of Object.entries(patch)) {
-      if (value === null || value === "") next.delete(key);
-      else next.set(key, value);
+  const pinOnly = selected.length === 1 && selected[0] === needleKey;
+  const table = params.get("view") === "table";
+
+  const patch = (changes: Record<string, string | null>) => {
+    const next = new URLSearchParams(params);
+    next.delete("mark");
+    next.delete("indicator");
+    for (const [k, v] of Object.entries(changes)) {
+      if (v === null) next.delete(k);
+      else next.set(k, v);
     }
-    setSearchParams(next, { replace: true });
+    setLimit(PAGE_SIZE);
+    update(next, { replace: true });
   };
 
-  const setSelection = (keys: string[], nextJoin: ComposeJoin = join) => {
-    updateParams({ strategies: keys.length ? keys.join(",") : null, join: nextJoin === "or" ? "or" : null });
-    setResultSearch("");
+  const choose = (keys: string[], mode: ComposeJoin) => {
+    patch({
+      strategies: keys.join(","),
+      join: keys.length > 1 && mode === "or" ? "or" : null,
+      industry: null,
+      stock: null,
+      sort: null,
+      q: null,
+    });
   };
 
-  const toggleFactor = (key: string, checked: boolean) => {
-    if (checked) {
-      if (!selectedKeys.includes(key)) setSelection([...selectedKeys, key]);
-    } else {
-      setSelection(selectedKeys.filter((item) => item !== key));
-    }
-  };
+  const toggle = (key: string) =>
+    choose(selected.includes(key) ? selected.filter((k) => k !== key) : [...selected, key], join);
 
-  const applyPreset = (preset: FactorPreset) => {
-    if (activePreset?.key === preset.key) setSelection([]);
-    else setSelection(preset.keys, preset.join);
-  };
-
-  const selectedFactors = selectedKeys
-    .map((key) => meta?.factors.find((factor) => factor.key === key))
-    .filter((factor): factor is FactorMeta => Boolean(factor));
-  const nameOf = (key: string) => meta?.factors.find((factor) => factor.key === key)?.name ?? key;
-
-  const allHits = useMemo(() => (compose?.available ? compose.hits ?? [] : []), [compose]);
-  /** 当日结果里出现的行业及其数量，供筛选 */
-  const industries = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const hit of allHits) if (hit.industry) counts.set(hit.industry, (counts.get(hit.industry) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  }, [allHits]);
-  const hits = useMemo(() => {
-    const filtered = allHits.filter((hit) =>
-      (!industry || hit.industry === industry)
-      && `${hit.code} ${hit.name} ${hit.industry}`.toLowerCase().includes(resultSearch.toLowerCase()),
-    );
-    const sorted = [...filtered];
-    if (sortKey === "streak") sorted.sort((a, b) => b.matched.length - a.matched.length || b.streak - a.streak || (a.J ?? 999) - (b.J ?? 999));
-    if (sortKey === "vol") sorted.sort((a, b) => (b.vol_ratio ?? -1) - (a.vol_ratio ?? -1));
-    if (sortKey === "pct") sorted.sort((a, b) => (b.pct_change ?? -999) - (a.pct_change ?? -999));
-    return sorted;
-  }, [allHits, industry, resultSearch, sortKey]);
-
-  const totalHits = compose?.available ? compose.hits?.length ?? 0 : 0;
-  const resultError = composeError
-    ? "组合结果读取失败。"
-    : compose && !compose.available
-      ? compose.reason || "至少一个因子结果不可用，已停止计算，避免展示不完整结果。"
-      : undefined;
-  const resultPending = selectedKeys.length > 0 && !compose && composeLoading;
-
-  const openStock = (hit: ComposeHit) => {
-    const index = Math.max(0, hits.findIndex((item) => item.code === hit.code));
-    setStockNav(toNavStocks(hits), index);
-    navigate(`/stock/${hit.code}`);
-  };
-
-  const columns: TableColumn<ComposeHit>[] = [
-    {
-      key: "name",
-      header: "股票",
-      width: proportional(1.3, { minWidth: 140 }),
-      renderCell: (hit) => (
-        <Button label={`查看 ${hit.name || hit.code}`} variant="ghost" size="sm" className="justify-start text-left" onClick={() => openStock(hit)}>
-          <span className="block text-xs font-medium text-ink">{hit.name || "未知"}</span>
-          <span className="mt-0.5 block font-mono text-[11px] text-ink-muted">{hit.code}</span>
-        </Button>
-      ),
-    },
-    { key: "spark", header: "20日", width: pixel(72), renderCell: (hit) => <Sparkline values={hit.spark ?? []} /> },
-    {
-      key: "close",
-      header: "最新价 / 涨跌",
-      width: pixel(104),
-      align: "end",
-      renderCell: (hit) => (
-        <span className="block text-right">
-          <span className="block tabular-nums text-ink">{formatNumber(hit.close)}</span>
-          <span className={`block text-[11px] tabular-nums ${pctClass(hit.pct_change)}`}>{formatPct(hit.pct_change)}</span>
-        </span>
-      ),
-    },
-    {
-      key: "J",
-      header: "J / RSI",
-      width: pixel(76),
-      align: "end",
-      renderCell: (hit) => (
-        <span className="block text-right">
-          <span className="block tabular-nums">{formatNumber(hit.J, 1)}</span>
-          <span className="block text-[11px] tabular-nums text-ink-muted">RSI {formatNumber(hit.RSI, 0)}</span>
-        </span>
-      ),
-    },
-    { key: "industry", header: "行业", width: proportional(1, { minWidth: 96 }), renderCell: (hit) => hit.industry || "—" },
-    { key: "cap", header: "流通市值", width: pixel(80), align: "end", renderCell: (hit) => <span className="tabular-nums">{hit.cap_yi === null ? "—" : `${hit.cap_yi}亿`}</span> },
-    { key: "vol", header: "量比", width: pixel(60), align: "end", renderCell: (hit) => <span className={`tabular-nums ${(hit.vol_ratio ?? 0) >= 1.5 ? "text-bull" : ""}`}>{hit.vol_ratio == null ? "—" : hit.vol_ratio.toFixed(1)}</span> },
-    {
-      key: "matched",
-      header: "命中因子",
-      width: proportional(1.1, { minWidth: 120 }),
-      renderCell: (hit) => (
-        <span className="flex flex-wrap gap-1">
-          {hit.matched.map((key) => <Token key={key} label={nameOf(key)} size="sm" color={hit.matched.length > 1 ? "green" : "default"} />)}
-        </span>
-      ),
-    },
-    { key: "streak", header: "连命中", width: pixel(64), align: "end", renderCell: (hit) => <span className="tabular-nums">{hit.streak} 天</span> },
-  ];
-
-  if (metaLoading) {
-    return <div className="grid min-h-[620px] place-items-center text-sm text-ink-muted">正在读取真实策略因子…</div>;
-  }
-  if (metaError || !meta) {
+  if (isLoading) {
     return (
-      <div className="mx-auto max-w-xl p-6">
-        <Banner status="error" title="策略清单读取失败" description="没有策略元数据时不能构造选股工作台。" endContent={<Button label="重试" onClick={() => retryMeta()} />} />
+      <div className="space-y-4" role="status" aria-label="正在读行情">
+        <Skeleton className="h-9 w-96 max-w-full" />
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[360px_1fr]">
+          <Skeleton className="h-[460px] w-full rounded-xl" />
+          <Skeleton className="h-[460px] w-full rounded-xl" />
+        </div>
       </div>
     );
   }
 
-  const visibleFactors = meta.factors.filter((factor) =>
-    `${factor.name} ${factor.plain} ${factor.desc}`.toLowerCase().includes(librarySearch.toLowerCase()),
+  if (!meta || error) {
+    return (
+      <Banner status="error" contrast="high">
+        <BannerTitle>因子清单读取失败</BannerTitle>
+        <BannerActions>
+          <BannerAction variant="primary" onClick={() => void mutate()}>
+            重试
+          </BannerAction>
+        </BannerActions>
+      </Banner>
+    );
+  }
+
+  const name = (key: string) => factors.find((f) => f.key === key)?.name ?? key;
+  const presets = [preset, needlePreset, ...meta.presets];
+  const byFactor = report.index?.hits[date];
+  const countFor = (keys: string[], op: ComposeJoin) => {
+    if (!byFactor || !keys.every((k) => byFactor[k])) return null;
+    return composeCodes(
+      keys.map((k) => new Set(byFactor[k])),
+      op,
+    ).size;
+  };
+
+  const active = presets.find(
+    (v) => v.keys.length === selected.length && v.join === join && v.keys.every((k) => selected.includes(k)),
   );
-  const resultDate = compose?.trade_date ?? meta.trade_date;
-  const resultTitle = selectedFactors.length
-    ? selectedFactors.map((factor) => factor.name).join(join === "and" ? " 且 " : " 或 ")
-    : "";
+  const affected = selected.includes(pullback.key) || zone !== "all";
+  const waiting = report.isLoading || (affected && trend.isLoading);
+  const unavailable = (affected && !day && !waiting) || report.error || report.data?.available === false;
+  const historyThrough = hits.find((h) => h.pullback_score?.history)?.pullback_score?.history?.as_of;
+  const current = hits.find((h) => h.code === params.get("stock")) ?? hits[0];
+  const stockLink = (hit: ComposeHit) => ({
+    to: `/stock/${hit.code}?${new URLSearchParams({
+      ...Object.fromEntries([...params].filter(([k]) => k !== "mark" && k !== "indicator")),
+      strategies: selected.join(","),
+      stock: hit.code,
+    })}`,
+    "aria-label": `查看 ${hit.name}`,
+  });
+
+  const visibleFactors = factors.filter((f) =>
+    (f.name + f.group + f.plain).toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const currentPage = current ? Math.floor(hits.indexOf(current) / PAGE_SIZE) + 1 : 1;
+  const shown = Math.max(limit, currentPage * PAGE_SIZE);
+  const compact = hits.slice(0, shown);
+
+  const switchPreset = (key: string) => {
+    const v = presets.find((p) => p.key === key);
+    if (v) {
+      choose(v.keys, v.join);
+      setLibrary(false);
+    }
+  };
+
+  const mainPresets = mobile ? presets.slice(0, 2) : presets;
+  const otherPresets = presets.slice(2);
+  const otherActive = otherPresets.find((v) => v.key === active?.key);
+  const activeMainIndex = mainPresets.findIndex((v) => v.key === active?.key);
+
+  const activeFilterCount = (industry ? 1 : 0) + (search.trim() ? 1 : 0);
 
   return (
-    <>
-      <div className="strategy-toolbar">
-        <div className="flex min-w-0 items-center gap-2">
-          <Icon icon="viewColumns" size="xsm" color="accent" />
-          <Text type="supporting" className="truncate">
-            数据截至 {meta.trade_date}{compose?.total_scanned ? ` · 全市场 ${compose.total_scanned.toLocaleString("zh-CN")} 只已扫描` : ""}
-          </Text>
-        </div>
-        <Selector
-          label="数据日期"
-          isLabelHidden
-          options={meta.recent_dates}
-          value={date ?? meta.trade_date}
-          onChange={(value) => updateParams({ date: value === meta.trade_date ? null : value })}
-          size="sm"
-          width={132}
-        />
-      </div>
-
-      <div className="strategy-presets" role="group" aria-label="常用组合">
-        <Text type="supporting" className="shrink-0">常用组合</Text>
-        {meta.presets.map((preset) => (
-          <ToggleButton
-            key={preset.key}
-            label={preset.name}
-            size="sm"
-            isPressed={activePreset?.key === preset.key}
-            onPressedChange={() => applyPreset(preset)}
+    <div data-testid="factor-workbench" className="space-y-5">
+      {/* 策略切换与视图栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
+          <Tabs
+            size="compact"
+            selectedIndex={activeMainIndex}
+            onSelect={(idx) => {
+              const target = mainPresets[idx];
+              if (target) switchPreset(target.key);
+            }}
+            aria-label="常用组合"
+            className="gap-1 tabular-nums"
           >
-            <span className="flex items-center gap-1.5">
-              {preset.name}
-              <Badge label={preset.today_hits === null ? "—" : preset.today_hits} variant="neutral" />
-            </span>
-          </ToggleButton>
-        ))}
+            {mainPresets.map((v, i) => {
+              const n = countFor(v.keys, v.join);
+              return <TabsItem key={v.key} index={i} label={n == null ? v.name : `${v.name} ${n}`} />;
+            })}
+          </Tabs>
+
+          {mobile && otherPresets.length > 0 && (
+            <Select value={otherActive?.key ?? ""} onValueChange={switchPreset} size="compact">
+              <SelectTrigger aria-label="其他策略" placeholder="其他策略" className="min-w-0 w-[132px] max-[355px]:w-[100px]" />
+              <SelectContent>
+                {otherPresets.map((v, i) => {
+                  const n = countFor(v.keys, v.join);
+                  return (
+                    <SelectItem key={v.key} value={v.key} index={i}>
+                      {n == null ? v.name : `${v.name} ${n}`}
+                    </SelectItem>
+                  );
+                })}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2 max-sm:w-full max-sm:justify-between">
+          <Button
+            type="button"
+            size="compact"
+            variant={library ? "primary" : "secondary"}
+            leadingIcon={Layers}
+            aria-expanded={library}
+            onClick={() => setLibrary((prev) => !prev)}
+          >
+            {library ? "收起因子" : "更多因子"}
+          </Button>
+
+          <Tabs
+            size="compact"
+            selectedIndex={table ? 1 : 0}
+            onSelect={(idx) => patch({ view: idx === 1 ? "table" : null })}
+            aria-label="显示方式"
+            className="gap-1"
+          >
+            <TabsItem index={0} label={mobile ? "简表" : "看图"} />
+            <TabsItem index={1} label={mobile ? "完整列表" : "列表"} />
+          </Tabs>
+        </div>
       </div>
 
-      <div className="strategy-workbench" data-testid="factor-workbench">
-        <aside className="strategy-library-panel" aria-label="因子库">
-          <div className="flex h-full min-h-0 flex-col">
-            <div className="space-y-3 border-b border-border p-3">
-              <div className="flex items-center justify-between">
-                <Heading level={2}>因子</Heading>
-                <Text type="supporting">点一下就出结果</Text>
+      {/* 因子库（可折叠，点选立即生效） */}
+      <AnimatePresence initial={false}>
+        {library && (
+          <motion.aside
+            key="factor-library"
+            aria-label="因子库"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1, transition: spring.moderate }}
+            exit={{ height: 0, opacity: 0, transition: spring.moderate.exit }}
+            className="overflow-hidden"
+          >
+            <div className="space-y-4 rounded-xl border border-border bg-background p-4">
+              <div className="relative max-w-sm">
+                <Search
+                  size={14}
+                  strokeWidth={1.5}
+                  className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  size="compact"
+                  type="search"
+                  aria-label="搜索因子"
+                  placeholder="搜索因子名称、分组或说明"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  className="pl-8 pr-8"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    onClick={() => setQuery("")}
+                    className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-hover hover:text-foreground"
+                  >
+                    <Close size={12} strokeWidth={1.75} />
+                  </button>
+                )}
               </div>
-              <TextInput
-                label="搜索因子"
-                isLabelHidden
-                value={librarySearch}
-                onChange={setLibrarySearch}
-                placeholder="搜索因子"
-                startIcon={<Icon icon="search" size="xsm" />}
-                hasClear
-                width="100%"
-                size="sm"
-              />
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-              {meta.groups.map((group) => {
-                const groupFactors = visibleFactors.filter((factor) => factor.group === group);
-                if (!groupFactors.length) return null;
-                return (
-                  <section key={group} className="mb-3" aria-labelledby={`group-${group}`}>
-                    <Heading level={3} id={`group-${group}`} className="px-2 py-1" color="secondary">{group}</Heading>
-                    <div className="divide-y divide-border">
-                      {groupFactors.map((factor) => (
-                        <FactorRow
-                          key={factor.key}
-                          factor={factor}
-                          selected={selectedKeys.includes(factor.key)}
-                          onToggle={(checked) => toggleFactor(factor.key, checked)}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                );
-              })}
-              {!visibleFactors.length && <EmptyState title="没有匹配的因子" description="换一个关键词试试。" isCompact />}
-            </div>
-          </div>
-        </aside>
 
-        <section className="strategy-results" aria-labelledby="result-heading">
-          <div className="strategy-condition-bar">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              {selectedFactors.length ? selectedFactors.map((factor, index) => (
-                <span key={factor.key} className="flex items-center gap-2">
-                  {index > 0 && <Text type="supporting">{join === "and" ? "且" : "或"}</Text>}
-                  <Token
-                    label={factor.name}
-                    color="blue"
-                    endContent={<Badge label={compose?.per_key_counts?.[factor.key] ?? factor.today_hits ?? "—"} variant="neutral" />}
-                    onRemove={() => toggleFactor(factor.key, false)}
-                  />
-                </span>
-              )) : (
-                <Text type="supporting">在左侧点一个因子，结果立刻出来；点第二个可以选「且 / 或」。</Text>
+              {visibleFactors.length ? (
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                  {["形态", ...meta.groups].map((group) => {
+                    const groupItems = visibleFactors.filter((f) => f.group === group);
+                    if (!groupItems.length) return null;
+                    return (
+                      <section key={group} className="space-y-2">
+                        <h3
+                          className={cn("px-1.5 text-muted-foreground", typeClass("caption"))}
+                          style={{ fontVariationSettings: fontWeights.semibold }}
+                        >
+                          {group}
+                        </h3>
+                        <div className="flex flex-col gap-1">
+                          {groupItems.map((f) => {
+                            const checked = selected.includes(f.key);
+                            const hitCount = byFactor?.[f.key]?.length;
+                            const row = (
+                              <label
+                                key={f.key}
+                                className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors duration-80 hover:bg-hover"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <Checkbox
+                                    size="compact"
+                                    checked={checked}
+                                    onCheckedChange={() => toggle(f.key)}
+                                  />
+                                  <span
+                                    className={cn("truncate text-foreground", typeClass("body"))}
+                                    style={{
+                                      fontVariationSettings: checked
+                                        ? fontWeights.semibold
+                                        : fontWeights.normal,
+                                    }}
+                                  >
+                                    {f.name}
+                                  </span>
+                                </span>
+                                {hitCount != null && (
+                                  <span className={cn("shrink-0 text-muted-foreground tabular-nums", typeClass("caption"))}>
+                                    {hitCount}
+                                  </span>
+                                )}
+                              </label>
+                            );
+                            return f.plain || f.desc ? (
+                              <Tooltip key={f.key} content={f.plain || f.desc} side="top">
+                                {row}
+                              </Tooltip>
+                            ) : (
+                              row
+                            );
+                          })}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              ) : (
+                <EmptyNotice title="未找到匹配因子" description="试试搜索“白线”或“黄线”。" />
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {selectedKeys.length > 1 && (
-                <SegmentedControl value={join} onChange={(value) => setSelection(selectedKeys, value as ComposeJoin)} label="组合关系" size="sm">
-                  <SegmentedControlItem value="and" label="全部满足" />
-                  <SegmentedControlItem value="or" label="任一满足" />
-                </SegmentedControl>
-              )}
-              <Button label="清空" variant="ghost" size="sm" isDisabled={!selectedKeys.length} onClick={() => setSelection([])} />
-            </div>
-          </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
-          <div className="strategy-region-header gap-3">
-            <div className="min-w-0">
-              <span className="flex min-w-0 items-baseline gap-2">
-                <Heading level={2} id="result-heading" className="truncate">
-                  {selectedKeys.length ? (resultPending ? "计算中" : `${totalHits} 只`) : "选股结果"}
-                </Heading>
-                <Text type="supporting" className="min-w-0 truncate">
-                  {selectedKeys.length ? `${resultTitle} · ${resultDate} 收盘` : `数据截至 ${resultDate}`}
-                </Text>
+      {/* 已选自定义条件与且/或切换 */}
+      {(library || !active) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {selected.map((k) => (
+            <Button
+              key={k}
+              type="button"
+              size="compact"
+              variant="secondary"
+              trailingIcon={Close}
+              aria-label={`移除因子 ${name(k)}`}
+              onClick={() => toggle(k)}
+            >
+              {name(k)}
+            </Button>
+          ))}
+
+          {selected.length > 1 && (
+            <Tabs
+              size="compact"
+              selectedIndex={join === "or" ? 1 : 0}
+              onSelect={(idx) => choose(selected, idx === 1 ? "or" : "and")}
+              aria-label="组合关系"
+              className="gap-1"
+            >
+              <TabsItem index={0} label="全部满足" />
+              <TabsItem index={1} label="任一满足" />
+            </Tabs>
+          )}
+
+          {selected.length > 0 && (
+            <Button type="button" size="compact" variant="secondary" onClick={() => choose([], "and")}>
+              清空
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* 选股结果区 */}
+      <section aria-label="选股结果" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-baseline gap-2.5">
+            <h1
+              aria-live="polite"
+              className={cn("text-foreground", typeClass("title"))}
+              style={{ fontVariationSettings: fontWeights.semibold }}
+            >
+              {scored && selected.length === 1 ? "回调形态" : "选股结果"}
+            </h1>
+            {!waiting && !unavailable && selected.length > 0 && (
+              <span className={cn("text-muted-foreground tabular-nums", typeClass("body"))}>
+                {hits.length} 只
               </span>
-            </div>
-            {selectedKeys.length > 0 && (
-              <SegmentedControl value={sortKey} onChange={(value) => setSortKey(value as SortKey)} label="排序" size="sm">
-                <SegmentedControlItem value="streak" label="连命中" />
-                <SegmentedControlItem value="vol" label="量比" />
-                <SegmentedControlItem value="pct" label="涨跌幅" />
-              </SegmentedControl>
             )}
           </div>
 
-          {selectedKeys.length > 0 && (
-            <div className="flex items-center gap-2 border-b border-border p-3">
-              <TextInput
-                label="搜索结果"
-                isLabelHidden
-                value={resultSearch}
-                onChange={setResultSearch}
-                placeholder="搜索股票、代码、行业"
-                startIcon={<Icon icon="search" size="xsm" />}
-                hasClear
-                width="100%"
-                size="sm"
-              />
-              <Selector
-                label="行业"
-                isLabelHidden
-                options={[{ value: "", label: `全部行业 (${allHits.length})` }, ...industries.map(([name, count]) => ({ value: name, label: `${name} (${count})` }))]}
-                value={industry}
-                onChange={(value) => setIndustry(value)}
-                size="sm"
-                width={168}
-              />
-            </div>
-          )}
-
-          {!selectedKeys.length ? (
-            <div className="grid min-h-72 place-items-center p-5">
-              <EmptyState
-                icon={<Icon icon="funnel" size="md" />}
-                title="还没有选因子"
-                description="点顶部的常用组合，或在左侧因子库里点任意一个因子。"
-                isCompact
-              />
-            </div>
-          ) : resultError ? (
-            <div className="p-3">
-              <Banner status="error" title="结果不可用" description={resultError} endContent={<Button label="重试" variant="secondary" size="sm" onClick={() => retryCompose()} />} />
-            </div>
-          ) : resultPending ? (
-            <div className="grid min-h-72 place-items-center text-sm text-ink-muted">正在读取并计算真实结果…</div>
-          ) : hits.length ? (
-            <>
-              <div className="hidden min-h-0 flex-1 overflow-auto md:block">
-                <Table
-                  data={hits.slice(0, MAX_RESULTS)}
-                  columns={columns}
-                  idKey="code"
-                  density="compact"
-                  dividers="rows"
-                  hasHover
-                  textOverflow="truncate"
-                  aria-label={`${resultTitle} 股票列表`}
-                />
-              </div>
-              <div className="min-h-0 flex-1 divide-y divide-border overflow-y-auto md:hidden">
-                {hits.slice(0, MAX_RESULTS).map((hit) => (
-                  <Button key={hit.code} label={`查看 ${hit.name || hit.code}`} variant="ghost" width="100%" className="mobile-stock-row" onClick={() => openStock(hit)}>
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium text-ink">{hit.name || "未知"}</span>
-                      <span className="mt-0.5 block font-mono text-[11px] text-ink-muted">{hit.code} · {hit.industry || "未分类"} · 连 {hit.streak} 天</span>
-                    </span>
-                    <span className="text-right">
-                      <span className="block text-sm tabular-nums text-ink">{formatNumber(hit.close)}</span>
-                      <span className={`mt-0.5 block text-xs tabular-nums ${pctClass(hit.pct_change)}`}>{formatPct(hit.pct_change)}</span>
-                    </span>
-                    <Icon icon="chevronRight" size="sm" color="secondary" />
-                  </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              size="compact"
+              value={zone}
+              onValueChange={(v) => patch({ lines: v === "all" ? null : v, industry: null })}
+            >
+              <SelectTrigger aria-label="知行线筛选" className="min-w-0 w-[164px] max-[410px]:w-[132px] max-[365px]:w-[106px]" />
+              <SelectContent>
+                {zones.map((z, i) => (
+                  <SelectItem key={z.value} value={z.value} index={i}>
+                    {z.label}
+                  </SelectItem>
                 ))}
-              </div>
-              {totalHits > MAX_RESULTS && (
-                <p className="border-t border-border px-3 py-2 text-[11px] text-ink-muted">为保持交互流畅，仅显示前 {MAX_RESULTS} 只；组合计算仍使用全部 {totalHits} 只。</p>
-              )}
-            </>
-          ) : (
-            <div className="grid min-h-72 place-items-center p-5">
-              <EmptyState
-                icon={<Icon icon="funnel" size="md" />}
-                title={resultSearch ? "没有匹配的股票" : "当前条件没有命中"}
-                description={resultSearch ? "清除搜索词查看完整结果。" : "这是有效结果，不会用旧数据或部分结果补位。换个日期或改成「任一满足」再看。"}
-                isCompact
-              />
-            </div>
-          )}
+              </SelectContent>
+            </Select>
 
-          <footer className="strategy-result-footer">
-            <span>{selectedKeys.length ? `${resultTitle} · ${totalHits} 只` : "未选因子"}</span>
-            <span>{resultDate ? `数据截至 ${resultDate}` : "日期待确认"}</span>
-          </footer>
-        </section>
-      </div>
-    </>
+            <Button
+              type="button"
+              size="compact"
+              variant={filters || activeFilterCount > 0 ? "primary" : "secondary"}
+              leadingIcon={Filter}
+              aria-expanded={filters}
+              onClick={() => setFilters((prev) => !prev)}
+            >
+              {filters ? "收起筛选" : activeFilterCount > 0 ? `筛选 ${activeFilterCount}` : "筛选"}
+            </Button>
+          </div>
+        </div>
+
+        {/* 展开的附加筛选栏 */}
+        <AnimatePresence initial={false}>
+          {filters && (
+            <motion.div
+              key="extra-filters"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1, transition: spring.fast }}
+              exit={{ height: 0, opacity: 0, transition: spring.fast.exit }}
+              className="overflow-hidden"
+            >
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div className="relative">
+                  <Search
+                    size={14}
+                    strokeWidth={1.5}
+                    className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <Input
+                    size="compact"
+                    type="search"
+                    aria-label="搜索结果"
+                    placeholder="搜索股票代码、名称或行业"
+                    value={search}
+                    onChange={(e) => patch({ q: e.target.value || null })}
+                    className="pl-8 pr-8"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      aria-label="清空股票搜索"
+                      onClick={() => patch({ q: null })}
+                      className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-hover hover:text-foreground"
+                    >
+                      <Close size={12} strokeWidth={1.75} />
+                    </button>
+                  )}
+                </div>
+
+                <Select
+                  size="compact"
+                  value={industry || ALL_INDUSTRY}
+                  onValueChange={(v) => patch({ industry: v === ALL_INDUSTRY ? null : v })}
+                >
+                  <SelectTrigger aria-label="行业筛选" className="w-full" />
+                  <SelectContent>
+                    <SelectItem value={ALL_INDUSTRY} index={0}>
+                      全部行业
+                    </SelectItem>
+                    {industries.map((v, i) => (
+                      <SelectItem key={v} value={v} index={i + 1}>
+                        {v}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <Select size="compact" value={sort} onValueChange={(v) => patch({ sort: v })}>
+                  <SelectTrigger aria-label="结果排序" className="w-full" />
+                  <SelectContent>
+                    {scored && (
+                      <SelectItem value="score" index={0}>
+                        按形态排名
+                      </SelectItem>
+                    )}
+                    <SelectItem value="streak" index={scored ? 1 : 0}>
+                      按连命中天数
+                    </SelectItem>
+                    <SelectItem value="pct" index={scored ? 2 : 1}>
+                      按涨跌幅
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {missingLines > 0 && (
+          <p className={cn("text-muted-foreground tabular-nums", typeClass("caption"))}>
+            {missingLines} 只缺少完整黄白线，未参与筛选。
+          </p>
+        )}
+
+        {!selected.length ? (
+          <EmptyNotice title="还没有选择条件" description="请选择上方常用组合，或展开更多因子自行组合。" />
+        ) : waiting ? (
+          <div className="space-y-3" role="status" aria-label="正在读取形态">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        ) : unavailable ? (
+          <Banner status="error" contrast="high">
+            <BannerTitle>这一天的条件数据不全</BannerTitle>
+            <BannerDescription>请切换其他交易日，或重新读取扫描数据。</BannerDescription>
+            <BannerActions>
+              <BannerAction
+                variant="primary"
+                onClick={() => {
+                  void trend.mutate();
+                  void report.mutate();
+                }}
+              >
+                重试
+              </BannerAction>
+            </BannerActions>
+          </Banner>
+        ) : !hits.length ? (
+          <EmptyNotice
+            title="没有符合条件的股票"
+            description={
+              zone !== "all" || search || industry
+                ? "可保留当前因子组合，清除附加筛选后查看全部结果。"
+                : "试试切换其他交易日或策略组合。"
+            }
+            action={
+              (zone !== "all" || search || industry) && (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="secondary"
+                  onClick={() => patch({ lines: null, q: null, industry: null })}
+                >
+                  清除筛选
+                </Button>
+              )
+            }
+          />
+        ) : (
+          <div className="space-y-4">
+            {scored && historyThrough && (mobile || table) && <HistoryNote asOf={historyThrough} />}
+
+            {table ? (
+              /* 完整数据表（官方 Fluid Table） */
+              <div className="space-y-3">
+                <div className="overflow-x-auto overflow-y-hidden [&>div]:w-max [&>div]:min-w-full [&>div]:overflow-clip">
+                  <Table aria-label="股票列表">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="min-w-[120px]">股票</TableHead>
+                        {scored && <TableHead className="min-w-[100px] text-right">历史胜率</TableHead>}
+                        {scored && mobile && (
+                          <TableHead className="min-w-[128px] text-right">平均 / 最大亏损</TableHead>
+                        )}
+                        {scored && !mobile && (
+                          <>
+                            <TableHead className="min-w-[100px] text-right">平均净收益</TableHead>
+                            <TableHead className="min-w-[116px] text-right">最大单笔亏损</TableHead>
+                          </>
+                        )}
+                        {pinOnly && <TableHead className="min-w-[88px] text-right">短 / 长线</TableHead>}
+                        <TableHead className="min-w-[92px]">20 日走势</TableHead>
+                        <TableHead className="min-w-[100px] text-right">收盘 / 涨跌</TableHead>
+                        <TableHead className="min-w-[164px]">知行黄白线</TableHead>
+                        <TableHead className="min-w-[82px] text-right">J / RSI</TableHead>
+                        <TableHead className="min-w-[96px]">行业</TableHead>
+                        <TableHead className="min-w-[92px] text-right">流通市值</TableHead>
+                        <TableHead className="min-w-[130px]">命中因子</TableHead>
+                        <TableHead className="min-w-[76px] text-right">连命中</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {compact.map((h, i) => {
+                        const history = h.pullback_score?.history;
+                        const matchedNames = h.matched.map(name).join("、");
+                        return (
+                          <TableRow key={h.code} index={i}>
+                            <TableCell>
+                              <Link
+                                {...stockLink(h)}
+                                className="inline-flex flex-col text-foreground no-underline hover:text-[var(--fluid-accent)]"
+                              >
+                                <span
+                                  className={typeClass("body")}
+                                  style={{ fontVariationSettings: fontWeights.semibold }}
+                                >
+                                  {h.name}
+                                </span>
+                                <span className={cn("text-muted-foreground tabular-nums", typeClass("caption"))}>
+                                  {h.code}
+                                </span>
+                              </Link>
+                            </TableCell>
+
+                            {scored && (
+                              <TableCell className="text-right">
+                                <HistoryRate history={history} />
+                              </TableCell>
+                            )}
+
+                            {scored && mobile && (
+                              <TableCell className="text-right">
+                                {history?.count ? (
+                                  <span className="inline-flex flex-col items-end">
+                                    <NetReturn value={history.mean_pct} role="caption" semibold />
+                                    <NetReturn value={history.worst_pct} role="caption" semibold />
+                                  </span>
+                                ) : (
+                                  <span className={cn("text-muted-foreground", typeClass("caption"))}>—</span>
+                                )}
+                              </TableCell>
+                            )}
+
+                            {scored && !mobile && (
+                              <>
+                                <TableCell className="text-right">
+                                  <NetReturn value={history?.mean_pct} semibold />
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <NetReturn value={history?.worst_pct} semibold />
+                                </TableCell>
+                              </>
+                            )}
+
+                            {pinOnly && (
+                              <TableCell className="text-right tabular-nums">
+                                <span className="inline-flex flex-col items-end">
+                                  <span style={{ fontVariationSettings: fontWeights.semibold }}>
+                                    {formatNumber(h.rsv_short as number, 1)}
+                                  </span>
+                                  <span className={cn("text-muted-foreground", typeClass("caption"))}>
+                                    {formatNumber(h.rsv_long as number, 1)}
+                                  </span>
+                                </span>
+                              </TableCell>
+                            )}
+
+                            <TableCell>
+                              <Sparkline values={h.spark ?? []} />
+                            </TableCell>
+
+                            <TableCell className="text-right tabular-nums">
+                              <span className="inline-flex flex-col items-end">
+                                <span style={{ fontVariationSettings: fontWeights.semibold }}>
+                                  {formatNumber(h.close)}
+                                </span>
+                                <span className={cn(typeClass("caption"), pctClass(h.pct_change))}>
+                                  {formatPct(h.pct_change)}
+                                </span>
+                              </span>
+                            </TableCell>
+
+                            <TableCell>
+                              <LinesCell pair={day?.lines[h.code]} close={h.close} />
+                            </TableCell>
+
+                            <TableCell className="text-right tabular-nums">
+                              <span className="inline-flex flex-col items-end">
+                                <span>{formatNumber(h.J, 1)}</span>
+                                <span className={cn("text-muted-foreground", typeClass("caption"))}>
+                                  RSI {formatNumber(h.RSI, 0)}
+                                </span>
+                              </span>
+                            </TableCell>
+
+                            <TableCell className="whitespace-nowrap text-muted-foreground">
+                              {h.industry || "—"}
+                            </TableCell>
+
+                            <TableCell className="text-right whitespace-nowrap tabular-nums text-muted-foreground">
+                              {date !== meta.trade_date || h.cap_yi == null ? "—" : `${h.cap_yi} 亿`}
+                            </TableCell>
+
+                            <TableCell className="max-w-[200px]">
+                              <span className="block truncate text-foreground" title={matchedNames}>
+                                {matchedNames}
+                              </span>
+                            </TableCell>
+
+                            <TableCell className="text-right whitespace-nowrap tabular-nums">
+                              {h.streak} 天
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                {hits.length > shown && (
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    onClick={() => setLimit(shown + PAGE_SIZE)}
+                  >
+                    显示更多股票
+                  </Button>
+                )}
+              </div>
+            ) : mobile ? (
+              /* 手机窄屏简表视图：每行直接进入详情页 */
+              <div className="space-y-3">
+                <div
+                  className={cn(
+                    RAIL_GRID,
+                    "border-b border-border pb-2 text-muted-foreground",
+                    typeClass("caption"),
+                  )}
+                >
+                  <span>股票</span>
+                  <span>20 日走势</span>
+                  <span className="text-right">收盘 / 涨跌</span>
+                  <span className="text-right">{scored ? "历史胜率" : pinOnly ? "短 / 长线" : "连命中"}</span>
+                </div>
+
+                <div className="divide-y divide-border">
+                  {compact.map((h) => {
+                    const history = h.pullback_score?.history;
+                    return (
+                      <Link
+                        key={h.code}
+                        {...stockLink(h)}
+                        className="block py-3 text-foreground no-underline active:bg-hover"
+                      >
+                        <div className={RAIL_GRID}>
+                          <span className="flex min-w-0 flex-col">
+                            <span
+                              className={cn("truncate text-foreground", typeClass("body"))}
+                              style={{ fontVariationSettings: fontWeights.semibold }}
+                            >
+                              {h.name}
+                            </span>
+                            <span className={cn("text-muted-foreground tabular-nums", typeClass("caption"))}>
+                              {h.code}
+                            </span>
+                          </span>
+
+                          <Sparkline values={h.spark ?? []} />
+
+                          <span className="flex flex-col items-end tabular-nums">
+                            <span
+                              className={cn("text-foreground", typeClass("body"))}
+                              style={{ fontVariationSettings: fontWeights.semibold }}
+                            >
+                              {formatNumber(h.close)}
+                            </span>
+                            <span className={cn(typeClass("caption"), pctClass(h.pct_change))}>
+                              {formatPct(h.pct_change)}
+                            </span>
+                          </span>
+
+                          <span className="flex justify-end tabular-nums">
+                            {scored ? (
+                              <HistoryRate history={history} />
+                            ) : pinOnly ? (
+                              <span className="flex flex-col items-end">
+                                <span
+                                  className={cn("text-foreground", typeClass("body"))}
+                                  style={{ fontVariationSettings: fontWeights.semibold }}
+                                >
+                                  {formatNumber(h.rsv_short as number, 1)}
+                                </span>
+                                <span className={cn("text-muted-foreground", typeClass("caption"))}>
+                                  {formatNumber(h.rsv_long as number, 1)}
+                                </span>
+                              </span>
+                            ) : (
+                              <span
+                                className={cn("text-foreground", typeClass("body"))}
+                                style={{ fontVariationSettings: fontWeights.semibold }}
+                              >
+                                {h.streak} 天
+                              </span>
+                            )}
+                          </span>
+                        </div>
+
+                        {scored && !!history?.count && (
+                          <div
+                            className={cn(
+                              "mt-2 flex flex-wrap items-center justify-between gap-2 text-muted-foreground",
+                              typeClass("caption"),
+                            )}
+                          >
+                            <span className="inline-flex items-baseline gap-1.5">
+                              <span>平均净收益</span>
+                              <NetReturn value={history.mean_pct} role="caption" semibold />
+                            </span>
+                            <span className="inline-flex items-baseline gap-1.5">
+                              <span>最大单笔亏损</span>
+                              <NetReturn value={history.worst_pct} role="caption" semibold />
+                            </span>
+                          </div>
+                        )}
+                      </Link>
+                    );
+                  })}
+                </div>
+
+                {hits.length > shown && (
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    className="w-full"
+                    onClick={() => setLimit(shown + PAGE_SIZE)}
+                  >
+                    显示更多股票
+                  </Button>
+                )}
+              </div>
+            ) : (
+              /* 桌面分栏看图视图：左侧平滑选股列表，右侧 K 线与回测分析画布 */
+              <div className="grid grid-cols-[360px_minmax(0,1fr)] items-start gap-8">
+                <DesktopStockRail
+                  key={date + selected.join() + zone + sort + industry + search}
+                  items={compact}
+                  currentCode={current?.code}
+                  params={params}
+                  scored={scored}
+                  pinOnly={pinOnly}
+                  hasMore={hits.length > shown}
+                  onShowMore={() => setLimit(shown + PAGE_SIZE)}
+                />
+
+                {current && (
+                  <div className="min-w-0">
+                    <StockView
+                      code={current.code}
+                      embedded
+                      key={current.code + date + selected.join() + join + zone}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
   );
 }

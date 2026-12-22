@@ -86,3 +86,9 @@ def test_stock_file_has_profile_both_periods_and_signals(out):
 def test_stats(out):
     assert _read(out, "stats.json") == {"latest_date": "", "scan_date": "2026-08-05", "stock_count": 1}
     assert _read(out, "selection-pool.json") == ["000002"]
+
+
+def test_history_ends_at_scan_day_and_missing_signals_stay_unavailable(out):
+    assert _read(out, "scan/2026-08-04.json")["spark"]["000002"][-1] == 11.0
+    assert _read(out, "pullback.json")["2026-08-05"]["breadth"] is None
+    assert _read(out, "active.json")["values"] == {}

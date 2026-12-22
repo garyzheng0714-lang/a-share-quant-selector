@@ -12,7 +12,7 @@ export interface ScanDay {
   spark: Record<string, number[]>;
 }
 
-function composeCodes(sets: Set<string>[], join: ComposeJoin): Set<string> {
+export function composeCodes(sets: Set<string>[], join: ComposeJoin): Set<string> {
   if (!sets.length) return new Set();
   let out = new Set(sets[0]);
   for (const s of sets.slice(1)) {
@@ -40,13 +40,21 @@ export function composeFactors(
   }
 
   const perKey = Object.fromEntries(keys.map((k) => [k, new Map(cache[k].hits.map((h) => [h.code, h]))]));
-  const codes = composeCodes(keys.map((k) => new Set(perKey[k].keys())), join);
+  const codes = composeCodes(
+    keys.map((k) => new Set(perKey[k].keys())),
+    join,
+  );
 
   const history: Set<string>[] = [];
   for (const prev of index.dates.filter((d) => d < tradeDate)) {
     const prevHits = index.hits[prev] ?? {};
     if (keys.some((k) => !(k in prevHits))) break;
-    history.push(composeCodes(keys.map((k) => new Set(prevHits[k])), join));
+    history.push(
+      composeCodes(
+        keys.map((k) => new Set(prevHits[k])),
+        join,
+      ),
+    );
   }
   const streak = (code: string) => {
     let n = 1;
@@ -59,12 +67,20 @@ export function composeFactors(
 
   const hits: ComposeHit[] = [...codes].map((code) => {
     const matched = keys.filter((k) => perKey[k].has(code));
+    const hit = perKey[matched[0]].get(code)!;
+    const spark = day?.spark[code] ?? [];
+    // 历史扫描缓存可能早于一次除权，展示和黄白线统一使用图表的复权口径。
+    const close = spark.at(-1) ?? hit.close;
+    const previous = spark.at(-2);
     return {
-      ...perKey[matched[0]].get(code)!,
+      ...hit,
+      pullback_score: perKey.pullback?.get(code)?.pullback_score,
+      close,
+      pct_change: previous ? (close / previous - 1) * 100 : hit.pct_change,
       matched,
       streak: streak(code),
       streak_depth: history.length + 1,
-      spark: day?.spark[code] ?? [],
+      spark,
     };
   });
   hits.sort(

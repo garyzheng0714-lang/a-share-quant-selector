@@ -1,4 +1,5 @@
-import { composeFactors, type HitIndex, type ScanDay } from "./compose";
+import type { Score, Trends } from "./trend";
+import type { HitIndex, ScanDay } from "./compose";
 
 /** 数据是盘后导出的静态 JSON（export_static.py），和网页放在一起，没有后端。 */
 const DATA = `${import.meta.env.BASE_URL}d`;
@@ -27,13 +28,6 @@ export interface StatsData {
   latest_date: string;
   scan_date: string | null;
   stock_count: number;
-}
-
-/** 结果列表里的一只票，供详情页左右切换 */
-export interface SignalStock {
-  code: string;
-  name: string;
-  industry?: string;
 }
 
 export interface StockProfile {
@@ -99,6 +93,7 @@ export interface FactorsResponse {
 }
 
 export interface FactorHit {
+  pullback_score?: Score;
   code: string;
   name: string;
   date: string;
@@ -141,18 +136,18 @@ interface StockFile {
   weekly: KlineResponse;
 }
 
-async function getFactorCompose(keys: string[], join: ComposeJoin, date?: string) {
-  const index = await request<HitIndex>("/hits.json");
-  const tradeDate = date || index.dates[0] || "";
-  const day = index.dates.includes(tradeDate) ? await request<ScanDay>(`/scan/${tradeDate}.json`) : null;
-  return composeFactors(keys, join, tradeDate, index, day);
-}
-
 export const api = {
-  getStats: () => request<StatsData>("/stats.json"),
+  activeValues: async () => {
+    const { latest, values } = await request<{ latest: string; values: Record<string, number> }>(
+      "/active.json",
+    );
+    return { latest, map: new Map(Object.entries(values)) };
+  },
+  trends: () => request<Trends>("/pullback.json"),
   getStockProfile: async (code: string) => (await stockFile(code)).profile,
   getKline: async (code: string, period: string = "daily") =>
     (await stockFile(code))[period === "weekly" ? "weekly" : "daily"],
   getFactors: () => request<FactorsResponse>("/factors.json"),
-  getFactorCompose,
+  index: () => request<HitIndex>("/hits.json"),
+  scan: (day: string) => request<ScanDay>(`/scan/${day}.json`),
 };

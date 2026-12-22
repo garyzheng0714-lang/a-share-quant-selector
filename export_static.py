@@ -6,6 +6,8 @@
 产出（--out 目录下）：
     stats.json          最新行情日、最新扫描日、股票数
     factors.json        因子清单、常用组合（带最新扫描日命中数）、有扫描结果的交易日
+    active.json         可选的本地活跃市值收盘，缺失时留空
+    pullback.json       当日技术形态、市场宽度及黄白线，独立于原有因子缓存
     hits.json           每个扫描日每个因子命中的代码：网页据此算「且/或」组合和连命中天数
     scan/{date}.json    当日每个因子的命中明细（带行业、流通市值）+ 命中股近 20 日收盘
     stock/{code}.json   个股简介 + 日 K（近 200 根）+ 周 K + 近 60 个扫描日的因子命中
@@ -16,13 +18,18 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import logging
+import math
 import shutil
 import time
+from datetime import date
 from pathlib import Path
 
+from research.cloud_stair.pullback_history import attach_history
 from strategy.factors import FACTOR_REGISTRY, GROUP_ORDER, PLAIN_DESC, PRESETS
+from strategy.factors.pullback_family import PullbackBook
 from utils import scan
 from utils.kline import build_kline
 from utils.selection_pool import selection_pool
@@ -32,7 +39,6 @@ logger = logging.getLogger("export")
 
 DAILY_BARS = 200
 WEEKLY_ROWS = 2000
-SPARK_BARS = 20
 SIGNAL_DATES = 60
 
 
@@ -88,7 +94,24 @@ def _factors(caches: dict[str, dict], dates: list[str]) -> dict:
     }
 
 
-def export(store: Store, out: Path) -> dict:
+def active_values(source: Path | None, sessions: set[str]) -> dict:
+    """仅使用传入的 0AMV 原表。缺日不填，重复或倒序拒绝导入。"""
+    latest = ""
+    values = {}
+    if source:
+        with source.open(encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                day = date.fromisoformat(row["date"]).isoformat()
+                value = float(row["close"])
+                if day <= latest or not math.isfinite(value) or value <= 0:
+                    raise ValueError(f"活跃市值序列有误 {day}")
+                latest = day
+                if day in sessions:
+                    values[day] = value
+    return {"latest": latest, "values": values}
+
+
+def export(store: Store, out: Path, active_csv: Path | None = None) -> dict:
     started = time.time()
     if out.exists():
         shutil.rmtree(out)
@@ -102,17 +125,10 @@ def export(store: Store, out: Path) -> dict:
         {"latest_date": store.latest_date(), "scan_date": dates[0] if dates else None, "stock_count": len(codes)},
     )
     _write(out / "factors.json", _factors(caches, dates))
-    _write(out / "selection-pool.json", selection_pool(codes, names))
-    _write(
-        out / "hits.json",
-        {
-            "dates": dates,
-            "hits": {
-                d: {k: [h["code"] for h in b.get("hits", [])] for k, b in caches[d].items()} for d in dates
-            },
-        },
-    )
-
+    pool = selection_pool(codes, names)
+    _write(out / "selection-pool.json", pool)
+    allowed = set(pool)
+    book = PullbackBook()
     signals: dict[str, list] = {}
     for d in dates[:SIGNAL_DATES]:
         for key, bucket in caches[d].items():
@@ -120,14 +136,10 @@ def export(store: Store, out: Path) -> dict:
             for h in bucket.get("hits", []):
                 signals.setdefault(h["code"], []).append({"date": d, "category": category})
 
-    hit_codes = {h["code"] for c in caches.values() for b in c.values() for h in b.get("hits", [])}
-    spark: dict[str, list] = {}
     for code in codes:
         frame = store.read_stock(code, nrows=WEEKLY_ROWS)
         if frame.empty:
             continue
-        if code in hit_codes:
-            spark[code] = [round(float(v), 2) for v in frame["close"].head(SPARK_BARS).tolist()[::-1]]
         name = names.get(code, "未知")
         kline = {}
         for period, rows, label in (("daily", DAILY_BARS, "今日涨跌"), ("weekly", WEEKLY_ROWS, "本周涨跌")):
@@ -140,6 +152,8 @@ def export(store: Store, out: Path) -> dict:
                 "signals": signals.get(code, []),
                 **build_kline(frame.head(rows).copy(), period),
             }
+        if code in allowed:
+            book.add(code, kline["daily"]["data"])
         _write(
             out / "stock" / f"{code}.json",
             {
@@ -154,25 +168,50 @@ def export(store: Store, out: Path) -> dict:
             },
         )
 
+    day_hits = {
+        d: {h["code"] for bucket in caches[d].values() for h in bucket.get("hits", [])}
+        for d in dates
+    }
+    reports = book.build(dates, names, lambda h: _decorate(store, h), day_hits)
+    attach_history(reports)
+    index = {}
     for d in dates:
         factors = {
             key: {"hits": [_decorate(store, h) for h in b.get("hits", [])], "total_scanned": b.get("total_scanned", 0)}
             for key, b in caches[d].items()
         }
-        day_codes = {h["code"] for b in caches[d].values() for h in b.get("hits", [])}
-        _write(out / "scan" / f"{d}.json", {"factors": factors, "spark": {c: spark[c] for c in day_codes if c in spark}})
+        report = reports.get(d)
+        if report and report["breadth"] is not None:
+            picks = report["picks"]
+            factors["pullback"] = {"hits": picks, "total_scanned": report["eligible"]}
+            day_hits[d].update(hit["code"] for hit in picks)
+        index[d] = {key: [h["code"] for h in b["hits"]] for key, b in factors.items()}
+        spark = {c: series for c in day_hits[d] if (series := book.spark(c, d))}
+        _write(out / "scan" / f"{d}.json", {"factors": factors, "spark": spark})
 
+    _write(out / "hits.json", {"dates": dates, "hits": index})
+    # 明细与评分只在对应日期的 scan 中发送，避免首屏下载所有历史候选。
+    _write(out / "pullback.json", market_summaries(reports))
+    _write(out / "active.json", active_values(active_csv, book.sessions))
     summary = {"stocks": len(codes), "scan_dates": len(dates), "seconds": round(time.time() - started)}
     logger.info("导出完成 %s → %s", summary, out)
     return summary
 
 
+def market_summaries(reports: dict) -> dict:
+    return {
+        day: {key: value for key, value in report.items() if key != "picks"}
+        for day, report in reports.items()
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--active-csv", type=Path, help="本机研究可传入指南针 0AMV 日线原表")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    export(Store(), args.out)
+    export(Store(), args.out, args.active_csv)
 
 
 if __name__ == "__main__":

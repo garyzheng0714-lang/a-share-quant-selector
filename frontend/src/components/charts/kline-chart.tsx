@@ -1,17 +1,24 @@
-import { useEffect, useRef, useCallback } from "react";
-import { chartColors } from "@/lib/tokens";
-import type { KlineSignal } from "@/lib/api";
+import { useEffect, useRef } from "react";
 import * as echarts from "echarts/core";
-import { CandlestickChart, BarChart, LineChart } from "echarts/charts";
+import {
+  CandlestickChart,
+  BarChart,
+  LineChart,
+  type LineSeriesOption,
+  type BarSeriesOption,
+  type CandlestickSeriesOption,
+} from "echarts/charts";
 import {
   GridComponent,
   TooltipComponent,
   DataZoomComponent,
-  DatasetComponent,
   MarkLineComponent,
   MarkPointComponent,
+  MarkAreaComponent,
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
+import { chartColors as colors } from "@/lib/tokens";
+import type { Bar, NeedleDay } from "@/lib/signal-history";
 
 echarts.use([
   CandlestickChart,
@@ -20,632 +27,437 @@ echarts.use([
   GridComponent,
   TooltipComponent,
   DataZoomComponent,
-  DatasetComponent,
   MarkLineComponent,
   MarkPointComponent,
+  MarkAreaComponent,
   CanvasRenderer,
 ]);
 
-export interface KlineOverlay {
-  date: string;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-  change: number;
-  kdjK?: number;
-  kdjD?: number;
-  kdjJ?: number;
-  trendLine?: number;
-  dkLine?: number;
-  /** 生命线 MA13（仅日线） */
-  lifeline?: number;
-  ma5?: number;
-  ma10?: number;
-  ma20?: number;
-  ma60?: number;
+interface Plot {
+  bars: Bar[];
+  weekly: boolean;
+  trend: boolean;
+  needle?: NeedleDay[];
+  hits: string[];
+  focus: string;
+  strategy: string;
 }
 
-interface KlineChartProps {
-  data: (string | number)[][];
-  period: "daily" | "weekly";
-  weeklyLineMode?: "trend" | "ma";
-  /** 因子命中日：在对应K线下方标金点（仅日线传入，周线日期对不上） */
-  signals?: KlineSignal[];
-  onCrosshairMove?: (data: KlineOverlay | null) => void;
-  className?: string;
+interface ChartProps extends Plot {
+  onSelect: (date: string) => void;
+  onHover: (date: string | null) => void;
 }
 
-type EChartsOption = echarts.ComposeOption<
-  | import("echarts/charts").CandlestickSeriesOption
-  | import("echarts/charts").BarSeriesOption
-  | import("echarts/charts").LineSeriesOption
-  | import("echarts/components").GridComponentOption
-  | import("echarts/components").TooltipComponentOption
-  | import("echarts/components").DataZoomComponentOption
-  | import("echarts/components").DatasetComponentOption
-  | import("echarts/components").MarkLineComponentOption
->;
+type Zoom = { start: number; end: number };
 
-const {
-  bull: BULL_COLOR,
-  bear: BEAR_COLOR,
-  gridLine: GRID_LINE,
-  axisText: AXIS_TEXT,
-  tooltipBg: TOOLTIP_BG,
-  priceLine: PRICE_LINE_COLOR,
-  trend: TREND_COLOR,
-  dk: DK_COLOR,
-  lifeline: LIFELINE_COLOR,
-  kdjK: KDJ_K_COLOR,
-  kdjD: KDJ_D_COLOR,
-  kdjJ: KDJ_J_COLOR,
-  ma5: MA5_COLOR,
-  ma10: MA10_COLOR,
-  ma20: MA20_COLOR,
-  ma60: MA60_COLOR,
-  datazoomFill: DATAZOOM_FILL,
-  datazoomHandle: DATAZOOM_HANDLE,
-  markLineBg: MARKLINE_BG,
-  datazoomBg: DATAZOOM_BG,
-  dataBackgroundLine: DATA_BG_LINE,
-  dataBackgroundArea: DATA_BG_AREA,
-} = chartColors;
-const BG_COLOR = "transparent";
-const LINE_WIDTH = 1.5;
-// 信号点使用工作台主强调蓝，与趋势线/多空线区分
-const SIGNAL_COLOR = "#2563eb";
-
-function formatVolumeAxis(v: number): string {
-  if (Math.abs(v) >= 1e8) return (v / 1e8).toFixed(1) + "\u4ebf";
-  if (Math.abs(v) >= 1e4) return (v / 1e4).toFixed(0) + "\u4e07";
-  return v.toFixed(0);
-}
-
-interface LineSeriesOpt {
-  type: "line";
-  name: string;
-  xAxisIndex: number;
-  yAxisIndex: number;
-  showSymbol: boolean;
-  smooth: boolean;
-  lineStyle: { width: number; color: string };
-  itemStyle: { color: string };
-  encode: { x: number; y: number };
-  z: number;
-}
-
-function lineSeries(
-  name: string,
-  dataIndex: number,
-  color: string,
-  xIdx: number,
-  yIdx: number,
-): LineSeriesOpt {
+function chartTheme() {
+  const root = document.documentElement;
+  const dark = root.classList.contains("dark");
+  const style = getComputedStyle(root);
+  const color = (name: string) => style.getPropertyValue(name).trim();
   return {
-    type: "line",
-    name,
-    xAxisIndex: xIdx,
-    yAxisIndex: yIdx,
-    showSymbol: false,
-    smooth: false,
-    lineStyle: { width: LINE_WIDTH, color },
-    itemStyle: { color },
-    encode: { x: 0, y: dataIndex },
-    z: 2,
+    accent: color("--fluid-accent"),
+    axis: color("--muted-foreground"),
+    copper: color("--dk-gold"),
+    purple: color("--kdj-j"),
+    trend: color("--foreground"),
+    grid: dark ? "rgba(255,255,255,0.08)" : "rgba(23,23,23,0.07)",
+    pointer: dark ? "#737373" : "#9CA3AF",
+    priceLine: dark ? "rgba(255,255,255,0.28)" : "#A3A3A3",
+    focusMuted: "#737373",
+    volBull: dark ? "rgba(248,113,113,0.72)" : "rgba(217,45,32,0.58)",
+    volBear: dark ? "rgba(74,222,128,0.68)" : "rgba(21,128,61,0.55)",
+    bull: color("--bull"),
+    bear: color("--bear"),
+    bandBlue: dark ? "rgba(35,131,226,0.14)" : "rgba(35,131,226,0.08)",
+    bandAmber: dark ? "rgba(251,191,36,0.12)" : "rgba(245,158,11,0.10)",
+    zoomBg: dark ? "rgba(255,255,255,0.05)" : "#F4F5F7",
+    zoomFill: dark ? "rgba(35,131,226,0.28)" : "rgba(35,131,226,0.18)",
   };
 }
 
-function buildOption(
-  raw: (string | number)[][],
-  period: "daily" | "weekly",
-  weeklyLineMode: "trend" | "ma",
-  signals?: KlineSignal[],
-  zoomRange?: { start: number; end: number },
-): EChartsOption {
-  const isDaily = period === "daily";
-  const dates = raw.map((d) => d[0] as string);
-  const dataLen = dates.length;
-  const defaultVisible = isDaily ? 120 : 60;
-  const startPercent =
-    zoomRange?.start ??
-    Math.max(0, ((dataLen - defaultVisible) / dataLen) * 100);
-  const endPercent = zoomRange?.end ?? 100;
+function buildOption({ bars, weekly, trend, needle, hits, focus }: Plot, width: number, zoom?: Zoom) {
+  const t = chartTheme();
+  const small = width < 540;
+  const dates = bars.map((r) => String(r[0]));
+  const selected = dates.indexOf(focus);
+  const price = Number(bars[bars.length - 1][2]);
+  const left = small ? 42 : 52;
+  const right = small ? 18 : 28;
+  const grid = (top: string, height: string) => ({ top, height, left, right });
+  const grids = weekly
+    ? [grid("4%", "65%"), grid("74%", "15%")]
+    : [grid("8%", "41%"), grid("52%", "11%"), grid("67%", "22%")];
 
-  const isMobile = typeof window !== "undefined" && window.innerWidth < 640;
-  const gridLeft = isMobile ? 40 : 60;
-  const gridRight = isMobile ? 55 : 60;
-  const labelFontSize = isMobile ? 10 : 11;
-  const priceGridTop = isMobile
-    ? (isDaily || weeklyLineMode === "ma" ? 52 : 36)
-    : 36;
-
-  const commonAxisLabel = {
-    color: AXIS_TEXT,
-    fontSize: labelFontSize,
-  } as const;
-
-  const commonSplitLine = {
-    show: true as const,
-    lineStyle: { color: GRID_LINE },
-  };
-
-  const grids = isDaily
-    ? [
-        { left: gridLeft, right: gridRight, top: priceGridTop, height: "48%" },
-        { left: gridLeft, right: gridRight, top: "58%", height: "12%" },
-        { left: gridLeft, right: gridRight, top: "73%", height: "18%" },
-      ]
-    : [
-        { left: gridLeft, right: gridRight, top: priceGridTop, height: "63%" },
-        { left: gridLeft, right: gridRight, top: "73%", height: "16%" },
-      ];
-
-  const xAxes = isDaily
-    ? [
-        {
-          type: "category" as const,
-          data: dates,
-          gridIndex: 0,
-          axisLabel: { show: false },
-          axisTick: { show: false },
-          axisLine: { show: false },
-          splitLine: commonSplitLine,
-          axisPointer: { label: { show: false } },
-        },
-        {
-          type: "category" as const,
-          data: dates,
-          gridIndex: 1,
-          axisLabel: { show: false },
-          axisTick: { show: false },
-          axisLine: { show: false },
-          splitLine: commonSplitLine,
-          axisPointer: { label: { show: false } },
-        },
-        {
-          type: "category" as const,
-          data: dates,
-          gridIndex: 2,
-          axisLabel: commonAxisLabel,
-          axisTick: { show: false },
-          axisLine: { lineStyle: { color: GRID_LINE } },
-          splitLine: commonSplitLine,
-          axisPointer: { label: { show: true } },
-        },
-      ]
-    : [
-        {
-          type: "category" as const,
-          data: dates,
-          gridIndex: 0,
-          axisLabel: { show: false },
-          axisTick: { show: false },
-          axisLine: { show: false },
-          splitLine: commonSplitLine,
-          axisPointer: { label: { show: false } },
-        },
-        {
-          type: "category" as const,
-          data: dates,
-          gridIndex: 1,
-          axisLabel: commonAxisLabel,
-          axisTick: { show: false },
-          axisLine: { lineStyle: { color: GRID_LINE } },
-          splitLine: commonSplitLine,
-          axisPointer: { label: { show: true } },
-        },
-      ];
-
-  const yAxes = isDaily
-    ? [
-        {
-          type: "value" as const,
-          gridIndex: 0,
-          scale: true,
-          splitLine: commonSplitLine,
-          axisLabel: commonAxisLabel,
-          axisLine: { show: false },
-          axisTick: { show: false },
-        },
-        {
-          type: "value" as const,
-          gridIndex: 1,
-          scale: true,
-          splitLine: { show: false },
-          axisLabel: {
-            ...commonAxisLabel,
-            formatter: formatVolumeAxis,
-          },
-          axisLine: { show: false },
-          axisTick: { show: false },
-        },
-        {
-          type: "value" as const,
-          gridIndex: 2,
-          scale: true,
-          splitLine: { show: false },
-          axisLabel: commonAxisLabel,
-          axisLine: { show: false },
-          axisTick: { show: false },
-        },
-      ]
-    : [
-        {
-          type: "value" as const,
-          gridIndex: 0,
-          scale: true,
-          splitLine: commonSplitLine,
-          axisLabel: commonAxisLabel,
-          axisLine: { show: false },
-          axisTick: { show: false },
-        },
-        {
-          type: "value" as const,
-          gridIndex: 1,
-          scale: true,
-          splitLine: { show: false },
-          axisLabel: {
-            ...commonAxisLabel,
-            formatter: formatVolumeAxis,
-          },
-          axisLine: { show: false },
-          axisTick: { show: false },
-        },
-      ];
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const series: any[] = [];
-
-  const lastRow = raw[raw.length - 1];
-  const latestClose = lastRow ? (lastRow[2] as number) : 0;
-  const prevClose =
-    raw.length > 1 ? (raw[raw.length - 2][2] as number) : latestClose;
-  const isBullish = latestClose >= prevClose;
-
-  series.push({
-    type: "candlestick",
-    name: "K\u7ebf",
-    xAxisIndex: 0,
-    yAxisIndex: 0,
-    encode: { x: 0, y: [1, 2, 3, 4] },
-    itemStyle: {
-      color: BULL_COLOR,
-      color0: BEAR_COLOR,
-      borderColor: BULL_COLOR,
-      borderColor0: BEAR_COLOR,
+  const xAxis = grids.map((_, i) => ({
+    gridIndex: i,
+    type: "category",
+    data: dates,
+    axisTick: { show: false },
+    axisLine: { show: false },
+    axisLabel: {
+      show: i === grids.length - 1,
+      color: t.axis,
+      fontSize: 11,
+      hideOverlap: true,
+      margin: 10,
+      formatter: (d: string) => d.slice(5),
+      showMaxLabel: true,
     },
-    z: 1,
-    markLine: {
-      silent: true,
-      symbol: "none",
+    axisPointer: { label: { show: false }, lineStyle: { type: "dashed", color: t.pointer } },
+    splitLine: { show: false },
+  }));
+
+  const yAxis = grids.map((_, i) => ({
+    gridIndex: i,
+    type: "value",
+    scale: true,
+    splitNumber: i === 0 ? 5 : i === 1 ? 2 : 3,
+    min:
+      i === 0
+        ? (v: { min: number; max: number }) => v.min - (v.max - v.min) * 0.16
+        : i === 1 || needle
+          ? 0
+          : undefined,
+    max:
+      i === 0
+        ? (v: { min: number; max: number }) => v.max + (v.max - v.min) * 0.09
+        : i === 2 && needle
+          ? 100
+          : undefined,
+    axisPointer: { show: false },
+    axisLabel: {
+      show: !(needle && i === 2),
+      hideOverlap: true,
+      fontSize: 11,
+      color: t.axis,
+      formatter: (n: number) =>
+        i === 0 ? n.toFixed(2) : i === 1 && n >= 1e4 ? `${(n / 1e4).toFixed(0)}万` : String(Math.round(n)),
+    },
+    splitLine: { show: i === 0 || (i === 2 && !needle), lineStyle: { color: t.grid } },
+  }));
+
+  const pin = hits.includes(focus);
+  const points = hits.flatMap((day) => {
+    const i = dates.indexOf(day);
+    if (i < 0) return [];
+    const active = day === focus;
+    const point = {
+      name: day,
+      coord: [day, Number(bars[i][3])],
+      symbol: "triangle",
+      symbolSize: active ? 11 : 7,
+      symbolOffset: [0, 9],
+      itemStyle: { color: t.accent },
+      label: { show: false },
+    };
+    if (!active) return [point];
+    // 日期固定在图顶，不遮挡相邻蜡烛与命中三角。
+    const badge = {
+      ...point,
+      y: 12,
+      symbolSize: 0.1,
+      symbolOffset: [0, 0],
       label: {
         show: true,
-        position: "end",
-        formatter: latestClose.toFixed(2),
-        color: isBullish ? BULL_COLOR : BEAR_COLOR,
-        backgroundColor: MARKLINE_BG,
-        borderColor: isBullish ? BULL_COLOR : BEAR_COLOR,
-        borderWidth: 1,
-        borderRadius: 3,
-        padding: [3, 6],
-        fontSize: 10,
-        fontFamily: "SF Mono, Menlo, Consolas, monospace",
+        position: i >= dates.length - 10 ? "left" : "right",
+        distance: 0,
+        formatter: `${day.slice(5)} 命中`,
+        color: "#FFFFFF",
+        backgroundColor: t.accent,
+        padding: [4, 7],
+        borderRadius: 6,
+        fontWeight: 600,
+        fontSize: 11,
       },
-      lineStyle: {
-        color: PRICE_LINE_COLOR,
-        type: "dashed",
-        width: 1,
-      },
-      data: [{ yAxis: latestClose }],
-      animation: false,
-    },
-    // 因子命中日：神机信号用红三角 + 文字（同通达信画法），其余因子一枚小圆点
-    ...(isDaily && signals?.length
-      ? {
-          markPoint: {
-            silent: true,
-            animation: false,
-            data: signals
-              .map((s) => {
-                const idx = dates.indexOf(s.date);
-                if (idx < 0) return null;
-                const low = raw[idx][3] as number;
-                const isShenji = s.category.includes("\u795e\u673a");
-                return isShenji
-                  ? {
-                      coord: [idx, low],
-                      symbol: "triangle",
-                      symbolSize: 9,
-                      symbolOffset: [0, 14],
-                      itemStyle: { color: BULL_COLOR },
-                      label: {
-                        show: true,
-                        position: "bottom",
-                        distance: 4,
-                        formatter: "\u795e\u673a",
-                        color: BULL_COLOR,
-                        fontSize: 10,
-                      },
-                    }
-                  : {
-                      coord: [idx, low],
-                      symbol: "circle",
-                      symbolSize: 5,
-                      symbolOffset: [0, 10],
-                      itemStyle: { color: SIGNAL_COLOR },
-                      label: { show: false },
-                    };
-              })
-              .filter(Boolean),
-          },
-        }
-      : {}),
+    };
+    return [point, badge];
   });
 
-  series.push({
-    type: "bar",
-    name: "\u6210\u4ea4\u91cf",
-    xAxisIndex: 1,
-    yAxisIndex: 1,
-    encode: { x: 0, y: 5 },
-    barMaxWidth: 8,
-    itemStyle: {
-      color: (params: { dataIndex: number }) => {
-        const d = raw[params.dataIndex];
-        return (d[2] as number) >= (d[1] as number) ? BULL_COLOR : BEAR_COLOR;
+  const series: (CandlestickSeriesOption | BarSeriesOption | LineSeriesOption)[] = [
+    {
+      name: "K线",
+      type: "candlestick",
+      data: bars.map((r) => r.slice(1, 5) as number[]),
+      barMaxWidth: 14,
+      itemStyle: {
+        color: t.bull,
+        borderColor: t.bull,
+        color0: t.bear,
+        borderColor0: t.bear,
       },
+      markLine: {
+        symbol: "none",
+        silent: true,
+        label: { show: false },
+        data: [
+          { yAxis: price, lineStyle: { type: "dashed", color: t.priceLine } },
+          ...(selected >= 0
+            ? [{ xAxis: focus, lineStyle: { color: pin ? t.accent : t.focusMuted, width: 1.3 } }]
+            : []),
+        ],
+      },
+      markPoint: { data: points as import("echarts/components").MarkPointComponentOption["data"] },
     },
-    z: 1,
+    {
+      name: "成交量",
+      type: "bar",
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      barMaxWidth: 13,
+      data: bars.map((r) => ({
+        value: Number(r[5]),
+        itemStyle: { color: r[2] >= r[1] ? t.volBull : t.volBear },
+      })),
+    },
+  ];
+
+  const line = (name: string, data: (number | null)[], color: string, idx = 0): LineSeriesOption => ({
+    name,
+    type: "line",
+    xAxisIndex: idx,
+    yAxisIndex: idx,
+    data,
+    showSymbol: false,
+    color,
+    lineStyle: { width: idx === 0 ? 1.6 : 1.75 },
+    emphasis: { disabled: true },
+    z: 3,
   });
 
-  if (isDaily) {
-    series.push(lineSeries("\u8d8b\u52bf\u7ebf", 9, TREND_COLOR, 0, 0));
-    series.push(lineSeries("DK\u7ebf", 10, DK_COLOR, 0, 0));
-    series.push(lineSeries("\u751f\u547d\u7ebf", 11, LIFELINE_COLOR, 0, 0));
-
-    series.push(lineSeries("K", 6, KDJ_K_COLOR, 2, 2));
-    series.push(lineSeries("D", 7, KDJ_D_COLOR, 2, 2));
-    series.push(lineSeries("J", 8, KDJ_J_COLOR, 2, 2));
+  const col = (idx: number) => bars.map((b) => (b[idx] == null ? null : Number(b[idx])));
+  if (!weekly || trend) {
+    series.push(
+      line("白线", col(weekly ? 10 : 9), t.trend),
+      line("黄线", col(weekly ? 11 : 10), t.copper),
+    );
+    if (!weekly) series.push(line("生命线", col(11), colors.lifeline));
   } else {
-    if (weeklyLineMode === "trend") {
-      series.push(lineSeries("\u8d8b\u52bf\u7ebf", 10, TREND_COLOR, 0, 0));
-      series.push(lineSeries("DK\u7ebf", 11, DK_COLOR, 0, 0));
+    series.push(
+      line("MA5", col(6), colors.ma5),
+      line("MA10", col(7), t.accent),
+      line("MA20", col(8), colors.ma20),
+      line("MA60", col(9), colors.ma60),
+    );
+  }
+
+  if (!weekly) {
+    if (needle) {
+      const shortLine = line(
+        "短线",
+        needle.map((x) => x.short),
+        t.accent,
+        2,
+      );
+      const longLine = line(
+        "长线",
+        needle.map((x) => x.long),
+        t.copper,
+        2,
+      );
+      shortLine.markArea = {
+        silent: true,
+        data: [
+          [{ yAxis: 0, itemStyle: { color: t.bandBlue } }, { yAxis: 30 }],
+          [{ yAxis: 85, itemStyle: { color: t.bandAmber } }, { yAxis: 100 }],
+        ],
+      };
+      shortLine.markLine = {
+        silent: true,
+        symbol: "none",
+        data: [30, 85].map((n) => ({
+          yAxis: n,
+          label: {
+            show: true,
+            position: "start",
+            formatter: String(n),
+            color: n === 30 ? t.accent : t.copper,
+            fontWeight: 600,
+          },
+          lineStyle: { color: n === 30 ? t.accent : t.copper, type: "dashed", opacity: 0.7 },
+        })),
+      };
+      shortLine.markPoint = {
+        silent: true,
+        symbol: "circle",
+        symbolSize: 8,
+        label: { show: false },
+        data: needle.flatMap((r) =>
+          r.cross && r.short != null
+            ? [
+                {
+                  name: r.date,
+                  coord: [r.date, r.short],
+                  itemStyle: { color: t.accent, borderWidth: 1.5, borderColor: "#FFFFFF" },
+                },
+              ]
+            : [],
+        ),
+      };
+      series.push(shortLine, longLine);
     } else {
-      series.push(lineSeries("MA5", 6, MA5_COLOR, 0, 0));
-      series.push(lineSeries("MA10", 7, MA10_COLOR, 0, 0));
-      series.push(lineSeries("MA20", 8, MA20_COLOR, 0, 0));
-      series.push(lineSeries("MA60", 9, MA60_COLOR, 0, 0));
+      series.push(line("K", col(6), t.accent, 2), line("D", col(7), t.copper, 2), line("J", col(8), t.purple, 2));
     }
   }
 
-  const option: EChartsOption = {
-    backgroundColor: BG_COLOR,
+  if (selected >= 0) {
+    for (const s of series.slice(1)) {
+      if (s.type === "bar" || s.name === (needle ? "长线" : "J")) {
+        s.markLine = {
+          silent: true,
+          symbol: "none",
+          label: { show: false },
+          data: [{ xAxis: focus, lineStyle: { color: pin ? t.accent : t.focusMuted } }],
+        };
+      }
+    }
+  }
+
+  const visible = Math.min(dates.length, weekly ? 50 : small ? 28 : 62);
+  const end = Math.min(dates.length - 1, Math.max(visible - 1, selected + Math.floor(visible * 0.65)));
+  const range = zoom ?? {
+    start: (100 * (end - visible + 1)) / Math.max(1, dates.length - 1),
+    end: (100 * end) / Math.max(1, dates.length - 1),
+  };
+  const common = { xAxisIndex: grids.map((_, i) => i), ...range };
+
+  return {
     animation: false,
-    dataset: { source: raw },
-    tooltip: {
-      trigger: "axis",
-      axisPointer: { type: "cross" },
-      showContent: false,
-      backgroundColor: TOOLTIP_BG,
-    },
-    axisPointer: {
-      link: [{ xAxisIndex: "all" }],
-      lineStyle: { color: AXIS_TEXT, type: "dashed" },
-      label: {
-        backgroundColor: TOOLTIP_BG,
-        color: AXIS_TEXT,
-      },
-    },
     grid: grids,
-    xAxis: xAxes,
-    yAxis: yAxes,
-    series: series as EChartsOption["series"],
+    xAxis,
+    yAxis,
+    series,
+    tooltip: { trigger: "axis", showContent: false, axisPointer: { type: "line" } },
+    axisPointer: { link: [{ xAxisIndex: "all" }] },
     dataZoom: [
       {
-        type: "slider",
-        xAxisIndex: isDaily ? [0, 1, 2] : [0, 1],
-        bottom: 8,
-        height: 24,
-        start: startPercent,
-        end: endPercent,
-        borderColor: "transparent",
-        backgroundColor: DATAZOOM_BG,
-        fillerColor: DATAZOOM_FILL,
-        handleStyle: {
-          color: DATAZOOM_HANDLE,
-          borderColor: DATAZOOM_HANDLE,
-        },
-        moveHandleStyle: { color: DATAZOOM_HANDLE },
-        textStyle: { color: AXIS_TEXT, fontSize: 10 },
-        dataBackground: {
-          lineStyle: { color: DATA_BG_LINE },
-          areaStyle: { color: DATA_BG_AREA },
-        },
-        selectedDataBackground: {
-          lineStyle: { color: DATAZOOM_HANDLE },
-          areaStyle: { color: DATAZOOM_FILL },
-        },
+        ...common,
+        type: "inside",
+        zoomOnMouseWheel: "ctrl",
+        moveOnMouseMove: true,
+        preventDefaultMouseMove: false,
       },
       {
-        type: "inside",
-        xAxisIndex: isDaily ? [0, 1, 2] : [0, 1],
-        start: startPercent,
-        end: endPercent,
-        zoomOnMouseWheel: true,
-        moveOnMouseMove: true,
+        ...common,
+        type: "slider",
+        height: 12,
+        bottom: 2,
+        showDetail: false,
+        brushSelect: false,
+        showDataShadow: false,
+        backgroundColor: t.zoomBg,
+        borderColor: "transparent",
+        fillerColor: t.zoomFill,
+        handleStyle: { color: t.accent },
+        moveHandleSize: 0,
       },
     ],
   };
-
-  return option;
-}
-
-function buildOverlay(
-  raw: (string | number)[][],
-  dataIndex: number,
-  period: "daily" | "weekly",
-): KlineOverlay | null {
-  if (dataIndex < 0 || dataIndex >= raw.length) return null;
-
-  const d = raw[dataIndex];
-  const prevClose =
-    dataIndex > 0 ? (raw[dataIndex - 1][2] as number) : (d[1] as number);
-  const close = d[2] as number;
-  const change = prevClose ? ((close - prevClose) / prevClose) * 100 : 0;
-
-  const overlay: KlineOverlay = {
-    date: d[0] as string,
-    open: d[1] as number,
-    high: d[4] as number,
-    low: d[3] as number,
-    close,
-    volume: d[5] as number,
-    change,
-  };
-
-  if (period === "daily") {
-    if (d[6] != null) overlay.kdjK = d[6] as number;
-    if (d[7] != null) overlay.kdjD = d[7] as number;
-    if (d[8] != null) overlay.kdjJ = d[8] as number;
-    if (d[9] != null) overlay.trendLine = d[9] as number;
-    if (d[10] != null) overlay.dkLine = d[10] as number;
-    if (d[11] != null) overlay.lifeline = d[11] as number;
-  } else {
-    if (d[6] != null) overlay.ma5 = d[6] as number;
-    if (d[7] != null) overlay.ma10 = d[7] as number;
-    if (d[8] != null) overlay.ma20 = d[8] as number;
-    if (d[9] != null) overlay.ma60 = d[9] as number;
-    if (d[10] != null) overlay.trendLine = d[10] as number;
-    if (d[11] != null) overlay.dkLine = d[11] as number;
-  }
-
-  return overlay;
 }
 
 export function KlineChart({
-  data,
-  period,
-  weeklyLineMode = "ma",
-  signals,
-  onCrosshairMove,
-  className = "",
-}: KlineChartProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<echarts.ECharts | null>(null);
-  const dataRef = useRef(data);
-  const periodRef = useRef(period);
-  const weeklyLineModeRef = useRef(weeklyLineMode);
-  const signalsRef = useRef(signals);
-  const isMobileRef = useRef(
-    typeof window !== "undefined" && window.innerWidth < 640,
-  );
+  bars,
+  weekly,
+  trend,
+  needle,
+  hits,
+  focus,
+  strategy,
+  onSelect,
+  onHover,
+}: ChartProps) {
+  const container = useRef<HTMLDivElement>(null);
+  const chart = useRef<echarts.ECharts | null>(null);
+  const plot = useRef<Plot>({ bars, weekly, trend, needle, hits, focus, strategy });
+  const handlers = useRef({ onSelect, onHover });
 
   useEffect(() => {
-    dataRef.current = data;
-    periodRef.current = period;
-    weeklyLineModeRef.current = weeklyLineMode;
-    signalsRef.current = signals;
-  }, [data, period, weeklyLineMode, signals]);
+    handlers.current = { onSelect, onHover };
+  }, [onSelect, onHover]);
 
-  const handleAxisPointer = useCallback(
-    (params: { axesInfo?: { value?: number }[] }) => {
-      if (!onCrosshairMove) return;
+  useEffect(() => {
+    const root = container.current;
+    if (!root) return;
+    const ch = echarts.init(root);
+    chart.current = ch;
 
-      const axesInfo = params.axesInfo;
-      if (!axesInfo?.length || axesInfo[0].value == null) {
-        onCrosshairMove(null);
-        return;
+    function at(point: number[]) {
+      for (let i = 0; i < (plot.current.weekly ? 2 : 3); i++) {
+        if (!ch.containPixel({ gridIndex: i }, point)) continue;
+        const coords = ch.convertFromPixel({ gridIndex: i }, point) as number[];
+        return String(plot.current.bars[Math.round(coords[0])]?.[0] ?? "");
       }
+    }
 
-      const dataIndex = axesInfo[0].value as number;
-      const overlay = buildOverlay(
-        dataRef.current,
-        dataIndex,
-        periodRef.current,
-      );
-      onCrosshairMove(overlay);
-    },
-    [onCrosshairMove],
-  );
+    const zr = ch.getZr();
+    zr.on("mousemove", (e) => handlers.current.onHover(at([e.offsetX, e.offsetY]) || null));
+    zr.on("globalout", () => handlers.current.onHover(null));
 
-  const handlerRef = useRef(handleAxisPointer);
-  useEffect(() => {
-    handlerRef.current = handleAxisPointer;
-  }, [handleAxisPointer]);
-
-  // Init the chart instance once. Only dispose on unmount so switching
-  // period / line mode reuses the same instance instead of re-creating it.
-  useEffect(() => {
-    if (!containerRef.current) return;
-
-    const container = containerRef.current;
-    const chart = echarts.init(container, undefined, {
-      renderer: "canvas",
+    let markerClick = false;
+    ch.on("click", (e) => {
+      if (e.componentType === "markPoint" && e.name) {
+        markerClick = true;
+        handlers.current.onSelect(e.name);
+        queueMicrotask(() => {
+          markerClick = false;
+        });
+      }
     });
-    chartRef.current = chart;
-
-    const listener = (...args: unknown[]) => {
-      handlerRef.current(args[0] as { axesInfo?: { value?: number }[] });
-    };
-    chart.on("updateAxisPointer", listener);
+    zr.on("click", (e) => {
+      if (markerClick) return;
+      const day = at([e.offsetX, e.offsetY]);
+      if (day) handlers.current.onSelect(day);
+    });
 
     const observer = new ResizeObserver(() => {
-      chart.resize();
-      // buildOption reads window.innerWidth for axis margins / font size,
-      // so rebuild the option when the viewport crosses the 640px breakpoint.
-      const nowMobile = window.innerWidth < 640;
-      if (nowMobile !== isMobileRef.current) {
-        isMobileRef.current = nowMobile;
-        if (dataRef.current.length) {
-          // 保留用户当前的缩放位置，全量重建不重置 dataZoom
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const dz = (chart.getOption() as any)?.dataZoom?.[0];
-          chart.setOption(
-            buildOption(
-              dataRef.current,
-              periodRef.current,
-              weeklyLineModeRef.current,
-              signalsRef.current,
-              dz && typeof dz.start === "number"
-                ? { start: dz.start, end: dz.end }
-                : undefined,
-            ),
-            true,
-          );
-        }
-      }
+      if (ch.getWidth() === root.clientWidth && ch.getHeight() === root.clientHeight) return;
+      const breakpoint = ch.getWidth() < 540 !== root.clientWidth < 540;
+      ch.resize();
+      const zoom = (ch.getOption().dataZoom as Zoom[] | undefined)?.[0];
+      ch.setOption(
+        buildOption(
+          plot.current,
+          root.clientWidth,
+          !breakpoint && zoom ? { start: zoom.start, end: zoom.end } : undefined,
+        ),
+        true,
+      );
     });
-    observer.observe(container);
+    observer.observe(root);
+
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onThemeChange = () => {
+      const zoom = (ch.getOption().dataZoom as Zoom[] | undefined)?.[0];
+      ch.setOption(
+        buildOption(plot.current, root.clientWidth, zoom ? { start: zoom.start, end: zoom.end } : undefined),
+        true,
+      );
+    };
+    media.addEventListener("change", onThemeChange);
 
     return () => {
+      media.removeEventListener("change", onThemeChange);
       observer.disconnect();
-      chart.off("updateAxisPointer", listener);
-      chart.dispose();
-      chartRef.current = null;
+      ch.dispose();
+      chart.current = null;
     };
   }, []);
 
-  // Fully replace the option on data / period / line-mode / signals changes.
   useEffect(() => {
-    if (!chartRef.current || !data.length) return;
-    chartRef.current.setOption(
-      buildOption(data, period, weeklyLineMode, signals),
-      true,
-    );
-  }, [data, period, weeklyLineMode, signals]);
-
-  const chartLabel = period === "weekly"
-    ? `周K线图，当前显示${weeklyLineMode === "ma" ? "MA5、MA10、MA20和MA60" : "趋势线和多空线"}`
-    : "日K线图，包含成交量、趋势线、多空线和KDJ";
+    plot.current = { bars, weekly, trend, needle, hits, focus, strategy };
+    chart.current?.setOption(buildOption(plot.current, container.current?.clientWidth ?? 900), true);
+  }, [bars, weekly, trend, needle, hits, focus, strategy]);
 
   return (
     <div
-      ref={containerRef}
-      className={`w-full ${className}`}
+      ref={container}
+      className="h-[400px] w-full sm:h-[440px]"
       role="img"
-      aria-label={chartLabel}
+      aria-label={
+        weekly
+          ? "周K线图"
+          : `日K线图，${strategy}命中日 ${hits.join("、") || "无"}，含成交量和${needle ? "单针下30短线与长线" : "KDJ"}`
+      }
     />
   );
 }
