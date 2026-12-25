@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Sequence
 from datetime import date
 
 import pandas as pd
@@ -32,19 +33,21 @@ _KLINE_HOSTS = (
 _THROTTLE = float(os.environ.get("QUANT_FETCH_THROTTLE", "0.25"))
 _EXCLUDE = ("债", "基", "ETF", "LOF", "理财", "信托", "B股", "指数", "退")
 
-# 沪深 A 股代码段（含科创、创业板；不含北交所）
+# 沪深 A 股代码段（闭区间，含科创、创业板；不含北交所；保持沪先深后）
 _CODE_RANGES = (
     (600000, 609999),
-    (601000, 601999),
-    (603000, 603999),
-    (605000, 605999),
     (688000, 689999),
     (0, 9999),
-    (1000, 1999),
-    (2000, 2999),
-    (3000, 3999),
     (300000, 309999),
 )
+
+
+def _expand_code_ranges(ranges: Sequence[tuple[int, int]] = _CODE_RANGES) -> list[str]:
+    """按首次出现顺序展开闭区间代码段并去重，不重排区间先后次序。"""
+    return [
+        str(n).zfill(6)
+        for n in dict.fromkeys(n for lo, hi in ranges for n in range(lo, hi + 1))
+    ]
 
 
 def _market(code: str) -> str:
@@ -59,20 +62,57 @@ def _parse_cap(raw: str) -> float:
         return 0.0
 
 
-def fetch_universe(sleep: float = 0.05) -> tuple[dict, dict]:
+_RETRYABLE_HTTP_STATUSES = frozenset({408, 429})
+_NON_RETRYABLE_REQUEST_ERRORS = (
+    requests.exceptions.URLRequired,
+    requests.exceptions.MissingSchema,
+    requests.exceptions.InvalidSchema,
+    requests.exceptions.InvalidURL,
+    requests.exceptions.InvalidHeader,
+    requests.exceptions.TooManyRedirects,
+)
+
+
+def _is_retryable_request_error(exc: requests.RequestException) -> bool:
+    if isinstance(exc, _NON_RETRYABLE_REQUEST_ERRORS):
+        return False
+    if isinstance(exc, requests.HTTPError):
+        resp = exc.response
+        return resp is not None and (
+            resp.status_code in _RETRYABLE_HTTP_STATUSES or resp.status_code >= 500
+        )
+    return True
+
+
+def _fetch_universe_batch(batch: str, *, retries: int = 2, retry_delay: float = 0.05) -> str:
+    """请求单批腾讯行情文本；仅对瞬态网络或可重试状态原位重试，永久错误与非网络异常直接抛出。"""
+    attempts = max(1, retries + 1)
+    for attempt in range(attempts):
+        try:
+            resp = requests.get(f"https://qt.gtimg.cn/q={batch}", headers=_UA, timeout=30)
+            resp.raise_for_status()
+            return resp.text
+        except requests.RequestException as exc:
+            if attempt == attempts - 1 or not _is_retryable_request_error(exc):
+                raise
+            if retry_delay > 0:
+                time.sleep(retry_delay * (attempt + 1))
+    raise RuntimeError("unreachable")
+
+
+def fetch_universe(sleep: float = 0.05, *, retries: int = 2) -> tuple[dict, dict]:
     """扫描全部代码段，返回 ({code: name}, {code: {circ_mv, total_mv}})."""
-    codes = [str(n).zfill(6) for lo, hi in _CODE_RANGES for n in range(lo, hi + 1)]
+    codes = _expand_code_ranges(_CODE_RANGES)
     names: dict[str, str] = {}
     caps: dict[str, dict] = {}
     for i in range(0, len(codes), 100):
         batch = ",".join(_market(c) for c in codes[i : i + 100])
         try:
-            resp = requests.get(f"https://qt.gtimg.cn/q={batch}", headers=_UA, timeout=30)
-            resp.raise_for_status()
+            text = _fetch_universe_batch(batch, retries=retries, retry_delay=sleep)
         except Exception as exc:
             logger.warning("腾讯行情批次 %d 失败: %s", i, exc)
             continue
-        for line in resp.text.split(";"):
+        for line in text.split(";"):
             if "v_" not in line or "~" not in line:
                 continue
             parts = line.split("~")
