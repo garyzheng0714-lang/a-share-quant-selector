@@ -71,8 +71,10 @@ class Store:
         tmp.replace(path)
         return path
 
-    def update_stock(self, code: str, new_df: pd.DataFrame) -> Path:
-        old = self._read_stock(code)
+    def update_stock(
+        self, code: str, new_df: pd.DataFrame, *, existing: pd.DataFrame | None = None
+    ) -> Path:
+        old = self._read_stock(code) if existing is None else existing
         if old.empty:
             return self.write_stock(code, new_df)
         return self.write_stock(code, pd.concat([old, new_df], ignore_index=True))

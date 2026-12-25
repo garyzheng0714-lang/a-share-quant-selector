@@ -60,6 +60,10 @@ jobs:
             fi
           done
           echo "PRIOR_STATE=$prior" >> "$GITHUB_ENV"
+      - name: 缓存云梯研究 Rust 构建依赖
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: research/cloud_stair
       - name: 随新行情结算并保存当时的判断
         run: |
           cargo run --locked --release --manifest-path research/cloud_stair/Cargo.toml -- forward release/d "$PRIOR_STATE" results
