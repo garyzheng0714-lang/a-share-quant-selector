@@ -46,13 +46,14 @@ def artifact(**changes):
 
 
 def test_visibility_lag_only_retries_the_read(monkeypatch):
-    assert run_check(monkeypatch, iter([[], [artifact()]])) == 2
     error = subprocess.CalledProcessError(1, "gh")
     assert run_check(monkeypatch, iter([error, [artifact()]])) == 2
     assert run_check(monkeypatch, iter([[artifact()]])) == 1
 
 
 @pytest.mark.parametrize("pending, field", [
+    ([], "artifacts"),
+    (subprocess.TimeoutExpired("gh", 15), "API"),
     ([artifact(size_in_bytes=0)], "size_in_bytes"),
     ([artifact(workflow_run=None)], "workflow_run"),
     ({"total_count": 0, "artifacts": [artifact()]}, "total_count"),
@@ -60,20 +61,25 @@ def test_visibility_lag_only_retries_the_read(monkeypatch):
 def test_partially_indexed_upload_must_be_rechecked(monkeypatch, capsys, pending, field):
     assert run_check(monkeypatch, iter([pending, [artifact()]])) == 2
     assert field in capsys.readouterr().out
-    with pytest.raises(SystemExit, match=field):
-        run_check(monkeypatch, iter([pending] * 4))
+    responses = iter([pending] * 4)
+    with pytest.raises(SystemExit, match="未找到") as stopped:
+        run_check(monkeypatch, responses)
+    assert not list(responses)
+    assert field in str(stopped.value)
 
 
 @pytest.mark.parametrize("files", [
     [artifact(id=99)], [artifact(expired=True)],
     [artifact(name="unrelated")], [artifact(workflow_run={"id": 17})],
     [artifact(), artifact(id=99)],
+    [artifact(workflow_run={"id": 0})],
+    {"total_count": 2, "artifacts": [artifact()]},
+    {"total_count": 1, "artifacts": [artifact(), artifact(id=99)]},
 ])
 def test_unusable_or_ambiguous_build_never_deploys(monkeypatch, files):
     with pytest.raises(SystemExit, match="不匹配"):
         run_check(monkeypatch, iter([files]))
 
 
-def test_missing_build_fails_after_bounded_reads(monkeypatch):
-    with pytest.raises(SystemExit, match="未找到"):
-        run_check(monkeypatch, iter([[], [], [], []]))
+def test_upload_ready_on_last_read_succeeds(monkeypatch):
+    assert run_check(monkeypatch, iter([[], [], [], [artifact()]])) == 4
