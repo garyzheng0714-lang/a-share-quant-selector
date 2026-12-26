@@ -30,6 +30,8 @@ def run_check(monkeypatch, responses):
         response = next(responses)
         if isinstance(response, Exception):
             raise response
+        if isinstance(response, dict):
+            return json.dumps(response)
         return json.dumps({"total_count": len(response), "artifacts": response})
 
     monkeypatch.setattr(subprocess, "check_output", fetch)
@@ -50,8 +52,20 @@ def test_visibility_lag_only_retries_the_read(monkeypatch):
     assert run_check(monkeypatch, iter([[artifact()]])) == 1
 
 
+@pytest.mark.parametrize("pending, field", [
+    ([artifact(size_in_bytes=0)], "size_in_bytes"),
+    ([artifact(workflow_run=None)], "workflow_run"),
+    ({"total_count": 0, "artifacts": [artifact()]}, "total_count"),
+])
+def test_partially_indexed_upload_must_be_rechecked(monkeypatch, capsys, pending, field):
+    assert run_check(monkeypatch, iter([pending, [artifact()]])) == 2
+    assert field in capsys.readouterr().out
+    with pytest.raises(SystemExit, match=field):
+        run_check(monkeypatch, iter([pending] * 4))
+
+
 @pytest.mark.parametrize("files", [
-    [artifact(id=99)], [artifact(expired=True)], [artifact(size_in_bytes=0)],
+    [artifact(id=99)], [artifact(expired=True)],
     [artifact(name="unrelated")], [artifact(workflow_run={"id": 17})],
     [artifact(), artifact(id=99)],
 ])
