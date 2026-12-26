@@ -1,0 +1,65 @@
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+def test_pages_deploy_waits_for_the_uploaded_build():
+    workflow = (Path(__file__).parents[1] / ".github/workflows/site.yml").read_text()
+    build, separator, publish = workflow.partition("\n  deploy:\n")
+    assert separator and "needs: site" in publish
+    assert "steps.upload.outputs.artifact_id" in build
+    assert "python -m utils.pages_artifact" in build
+    assert "actions/deploy-pages@" not in build
+    assert publish.count("actions/deploy-pages@") == 1
+    assert "name: github-pages" in publish
+
+
+def run_check(monkeypatch, responses):
+    from utils import pages_artifact
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setenv("PAGES_ARTIFACT_ID", "73")
+    requests = []
+
+    def fetch(command, **kwargs):
+        assert command == ["gh", "api", "repos/owner/repo/actions/runs/42/artifacts?name=github-pages"]
+        requests.append(command)
+        response = next(responses)
+        if isinstance(response, Exception):
+            raise response
+        return json.dumps({"total_count": len(response), "artifacts": response})
+
+    monkeypatch.setattr(subprocess, "check_output", fetch)
+    monkeypatch.setattr(pages_artifact.time, "sleep", lambda _: None)
+    pages_artifact.main()
+    return len(requests)
+
+
+def artifact(**changes):
+    return dict({"id": 73, "name": "github-pages", "size_in_bytes": 1024, "expired": False,
+                 "workflow_run": {"id": 42}}, **changes)
+
+
+def test_visibility_lag_only_retries_the_read(monkeypatch):
+    assert run_check(monkeypatch, iter([[], [artifact()]])) == 2
+    error = subprocess.CalledProcessError(1, "gh")
+    assert run_check(monkeypatch, iter([error, [artifact()]])) == 2
+    assert run_check(monkeypatch, iter([[artifact()]])) == 1
+
+
+@pytest.mark.parametrize("files", [
+    [artifact(id=99)], [artifact(expired=True)], [artifact(size_in_bytes=0)],
+    [artifact(name="unrelated")], [artifact(workflow_run={"id": 17})],
+    [artifact(), artifact(id=99)],
+])
+def test_unusable_or_ambiguous_build_never_deploys(monkeypatch, files):
+    with pytest.raises(SystemExit, match="不匹配"):
+        run_check(monkeypatch, iter([files]))
+
+
+def test_missing_build_fails_after_bounded_reads(monkeypatch):
+    with pytest.raises(SystemExit, match="未找到"):
+        run_check(monkeypatch, iter([[], [], [], []]))
