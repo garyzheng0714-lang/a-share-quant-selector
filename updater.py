@@ -68,7 +68,7 @@ def update_bars(
     checked = dict(verified)
 
     def one(code: str) -> tuple[str, str, str]:
-        prior = store.read_stock(code)
+        raw, prior = store.read_stock_for_update(code)
         latest = "" if prior.empty else prior.date.max().date().isoformat()
         known = bool(latest) and verified.get(code) == latest
         if repair_only and known:
@@ -82,7 +82,7 @@ def update_bars(
         )
         if df.empty:
             return code, "failed", ""
-        store.update_stock(code, df)
+        store.update_stock(code, df, existing=raw)
         return code, "updated", df.date.max().date().isoformat()
 
     with ThreadPoolExecutor(max_workers=workers) as pool:

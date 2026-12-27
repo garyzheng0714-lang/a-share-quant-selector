@@ -2,8 +2,10 @@
 
 import json
 from datetime import date, datetime, timezone
+from unittest.mock import patch
 
 import pandas as pd
+import pytest
 
 import updater
 from export_static import export
@@ -108,6 +110,35 @@ def test_intraday_cutoff_applies_to_fetch_cached_scan_and_export(tmp_path, monke
     assert json.loads((site / "hits.json").read_text())["dates"] == [str(DAY)]
     assert json.loads((site / f"stock/{CODE}.json").read_text())["daily"]["as_of"] == str(DAY)
     assert (cache / "2026-12-22.json").exists()
+
+
+@pytest.mark.parametrize("future", [False, True])
+def test_update_keeps_intraday_rows_out_of_price_checks_and_in_the_file(tmp_path, monkeypatch, future):
+    store = Store(tmp_path, through=DAY)
+    fresh = bars(2)
+    extra = bars(1)
+    extra["date"] += pd.Timedelta(hours=10)
+    if future:
+        extra = pd.concat([extra, bars(1, "2026-12-22")])
+    store.write_stock(CODE, pd.concat([fresh, extra]))
+    fresh["close"] = 10.25
+    source(monkeypatch, fresh)
+
+    assert update(store)["updated"] == 1
+    assert store.read_stock(CODE).close.tolist() == [10.25, 10.25]
+    raw = pd.read_csv(store.stock_path(CODE), parse_dates=["date"])
+    retained = raw.loc[raw.date > pd.Timestamp(DAY)]
+    assert retained.date.tolist() == sorted(extra.date, reverse=True)
+    assert retained.close.eq(10).all()
+
+
+def test_update_reads_existing_csv_once(tmp_path, monkeypatch):
+    store = Store(tmp_path, through=DAY)
+    store.write_stock(CODE, bars(2))
+    source(monkeypatch, bars(2))
+    with patch.object(pd, "read_csv", wraps=pd.read_csv) as read:
+        assert update(store)["updated"] == 1
+    assert read.call_count == 1
 
 
 def test_missing_session_preserves_prior_until_repaired(tmp_path, monkeypatch):

@@ -22,9 +22,12 @@ import csv
 import json
 import logging
 import math
+import os
 import shutil
 import time
+from concurrent.futures import ProcessPoolExecutor
 from datetime import date
+from functools import partial
 from pathlib import Path
 
 from research.cloud_stair.pullback_history import attach_history
@@ -48,8 +51,46 @@ def _write(path: Path, data) -> None:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
 
 
-def _decorate(store: Store, hit: dict) -> dict:
-    return {**hit, "industry": store.industries().get(hit["code"], ""), "cap_yi": store.cap_yi(hit["code"])}
+def _export_stock(
+    store: Store, stock_dir: Path, task: tuple[dict, list, bool]
+) -> tuple[str, list] | None:
+    profile, signals, track_pullback = task
+    code = profile["code"]
+    frame = store.read_stock(code, nrows=WEEKLY_ROWS)
+    if frame.empty:
+        return None
+    kline = {}
+    for period, rows, label in (("daily", DAILY_BARS, "今日涨跌"), ("weekly", WEEKLY_ROWS, "本周涨跌")):
+        kline[period] = {
+            "success": True,
+            "code": code,
+            "name": profile["name"],
+            "period": period,
+            "change_label": label,
+            "signals": signals,
+            **build_kline(frame.head(rows), period),
+        }
+    _write(
+        stock_dir / f"{code}.json",
+        {"profile": {**profile, "latest_date": str(frame["date"].iloc[0])[:10]}, **kline},
+    )
+    return (code, kline["daily"]["data"]) if track_pullback else None
+
+
+def _export_stocks(store: Store, stock_dir: Path, tasks: list[tuple[dict, list, bool]]):
+    """小批量直接执行。大批量最多用 4 个进程，按输入顺序交给主进程汇总。"""
+    workers = min(4, int(os.environ.get("QUANT_EXPORT_WORKERS") or os.cpu_count() or 1))
+    if workers <= 1 or len(tasks) < 64:
+        for task in tasks:
+            yield _export_stock(store, stock_dir, task)
+        return
+
+    # 只传读取行情所需的目录和截止日，避免每批都序列化全市场元数据缓存。
+    reader = Store(store.data_dir, through=store.through)
+    worker = partial(_export_stock, reader, stock_dir)
+    chunksize = max(1, min(32, len(tasks) // (workers * 4)))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        yield from pool.map(worker, tasks, chunksize=chunksize)
 
 
 def _factors(caches: dict[str, dict], dates: list[str]) -> dict:
@@ -118,7 +159,13 @@ def export(store: Store, out: Path, active_csv: Path | None = None) -> dict:
     dates = scan.cache_dates(store)
     caches = {d: scan.load_cache(store, d) for d in dates}
     names = store.names()
+    industries = store.industries()
+    caps = store.caps()
     codes = store.list_stocks()
+
+    def decorate(hit: dict) -> dict:
+        code = hit["code"]
+        return {**hit, "industry": industries.get(code, ""), "cap_yi": store.cap_yi(code, caps=caps)}
 
     _write(
         out / "stats.json",
@@ -136,48 +183,28 @@ def export(store: Store, out: Path, active_csv: Path | None = None) -> dict:
             for h in bucket.get("hits", []):
                 signals.setdefault(h["code"], []).append({"date": d, "category": category})
 
-    for code in codes:
-        frame = store.read_stock(code, nrows=WEEKLY_ROWS)
-        if frame.empty:
-            continue
-        name = names.get(code, "未知")
-        kline = {}
-        for period, rows, label in (("daily", DAILY_BARS, "今日涨跌"), ("weekly", WEEKLY_ROWS, "本周涨跌")):
-            kline[period] = {
-                "success": True,
-                "code": code,
-                "name": name,
-                "period": period,
-                "change_label": label,
-                "signals": signals.get(code, []),
-                **build_kline(frame.head(rows).copy(), period),
-            }
-        if code in allowed:
-            book.add(code, kline["daily"]["data"])
-        _write(
-            out / "stock" / f"{code}.json",
-            {
-                "profile": {
-                    "code": code,
-                    "name": name,
-                    "industry": store.industries().get(code, ""),
-                    "cap_yi": store.cap_yi(code),
-                    "latest_date": str(frame["date"].iloc[0])[:10],
-                },
-                **kline,
-            },
+    tasks = [
+        (
+            decorate({"code": code, "name": names.get(code, "未知")}),
+            signals.get(code, []),
+            code in allowed,
         )
+        for code in codes
+    ]
+    for item in _export_stocks(store, out / "stock", tasks):
+        if item is not None:
+            book.add(*item)
 
     day_hits = {
         d: {h["code"] for bucket in caches[d].values() for h in bucket.get("hits", [])}
         for d in dates
     }
-    reports = book.build(dates, names, lambda h: _decorate(store, h), day_hits)
+    reports = book.build(dates, names, decorate, day_hits)
     attach_history(reports)
     index = {}
     for d in dates:
         factors = {
-            key: {"hits": [_decorate(store, h) for h in b.get("hits", [])], "total_scanned": b.get("total_scanned", 0)}
+            key: {"hits": [decorate(h) for h in b.get("hits", [])], "total_scanned": b.get("total_scanned", 0)}
             for key, b in caches[d].items()
         }
         report = reports.get(d)

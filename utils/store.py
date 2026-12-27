@@ -51,16 +51,24 @@ class Store:
             return pd.DataFrame()
         return pd.read_csv(path, parse_dates=["date"], nrows=nrows)
 
-    def read_stock(self, code: str, nrows: int | None = None) -> pd.DataFrame:
-        """扫描和导出共用收盘边界。历史缓存即便夹有盘中行，也不能进入图表。"""
-        df = self._read_stock(code, nrows)
+    def _closed_rows(self, df: pd.DataFrame) -> pd.DataFrame:
         end = pd.Timestamp(self.through)
         if df.empty or df["date"].iloc[0] <= end:
             return df
-        if nrows is not None:
-            df = self._read_stock(code)
-        closed = df.loc[df["date"] <= end].reset_index(drop=True)
-        return closed if nrows is None else closed.head(nrows)
+        return df.loc[df["date"] <= end].reset_index(drop=True)
+
+    def read_stock(self, code: str, nrows: int | None = None) -> pd.DataFrame:
+        """扫描和导出共用收盘边界。历史缓存即便夹有盘中行，也不能进入图表。"""
+        df = self._read_stock(code, nrows)
+        closed = self._closed_rows(df)
+        if nrows is not None and len(closed) < len(df):
+            return self.read_stock(code).head(nrows)
+        return closed
+
+    def read_stock_for_update(self, code: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """合并时保留原始历史，核对时只使用已收盘的行。"""
+        raw = self._read_stock(code)
+        return raw, self._closed_rows(raw)
 
     def write_stock(self, code: str, df: pd.DataFrame) -> Path:
         path = self.stock_path(code)
@@ -71,8 +79,10 @@ class Store:
         tmp.replace(path)
         return path
 
-    def update_stock(self, code: str, new_df: pd.DataFrame) -> Path:
-        old = self._read_stock(code)
+    def update_stock(
+        self, code: str, new_df: pd.DataFrame, *, existing: pd.DataFrame | None = None
+    ) -> Path:
+        old = self._read_stock(code) if existing is None else existing
         if old.empty:
             return self.write_stock(code, new_df)
         return self.write_stock(code, pd.concat([old, new_df], ignore_index=True))
@@ -131,8 +141,8 @@ class Store:
     def caps(self) -> dict:
         return self.load_json("stock_market_cap.json")
 
-    def cap_yi(self, code: str) -> float | None:
-        item = self.caps().get(code)
+    def cap_yi(self, code: str, *, caps: dict | None = None) -> float | None:
+        item = (self.caps() if caps is None else caps).get(code)
         if isinstance(item, dict):
             cap = item.get("circ_mv") or item.get("total_mv")
             if isinstance(cap, (int, float)) and cap > 0:

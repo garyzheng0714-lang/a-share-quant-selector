@@ -1,10 +1,13 @@
 """export_static：把扫描缓存和日线导出成网页直接读的静态 JSON."""
 
 import json
+from datetime import date
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
 
+import export_static
 import strategy.factors as factors
 from export_static import export
 from utils.store import Store
@@ -92,3 +95,53 @@ def test_history_ends_at_scan_day_and_missing_signals_stay_unavailable(out):
     assert _read(out, "scan/2026-08-04.json")["spark"]["000002"][-1] == 11.0
     assert _read(out, "pullback.json")["2026-08-05"]["breadth"] is None
     assert _read(out, "active.json")["values"] == {}
+
+
+def test_missing_volume_aborts_instead_of_publishing_a_zero(tmp_path):
+    store = Store(tmp_path / "data", through=date(2026, 8, 5))
+    frame = _bars(["2026-08-04", "2026-08-05"])
+    frame["volume"] = [0, float("nan")]
+    store.write_stock("000001", frame)
+    target = tmp_path / "site"
+    with pytest.raises(ValueError):
+        export(store, target)
+    assert not (target / "stock/000001.json").exists()
+
+
+def test_parallel_export_matches_serial_at_threshold(tmp_path, monkeypatch):
+    store = Store(tmp_path / "data", through=date(2026, 8, 5))
+    frame = _bars(["2026-08-04", "2026-08-05", "2026-08-06"])
+    frame["volume"] = [0, 15, 999]
+    for code in ("000001", "000002", "000064"):
+        store.write_stock(code, frame)
+    # 空文件也计入分派阈值，但不生成个股 JSON。
+    for i in range(3, 64):
+        store.stock_path(f"{i:06}").touch()
+    store.save_json("stock_names.json", {"000002": "ST样本"})
+    store.save_json("stock_market_cap.json", {"000001": {"circ_mv": 0, "total_mv": 2.5e9}})
+    cache = store.data_dir / "factor_cache"
+    cache.mkdir()
+    hits = [_hit(code) for code in ("000001", "000002", "000064")]
+    (cache / "2026-08-05.json").write_text(json.dumps({"a": {"hits": hits}}))
+
+    serial, parallel = tmp_path / "serial", tmp_path / "parallel"
+    executor = export_static.ProcessPoolExecutor
+    with patch.object(export_static, "ProcessPoolExecutor", wraps=executor) as pool:
+        monkeypatch.setenv("QUANT_EXPORT_WORKERS", "1")
+        export(store, serial)
+        monkeypatch.setenv("QUANT_EXPORT_WORKERS", "2")
+        export(store, parallel)
+    pool.assert_called_once_with(max_workers=2)
+
+    def files(root):
+        return {p.relative_to(root): p.read_bytes() for p in root.rglob("*.json")}
+
+    assert files(parallel) == files(serial)
+    assert not (parallel / "stock/000003.json").exists()
+    stock = _read(parallel, "stock/000001.json")
+    assert stock["profile"]["cap_yi"] == 25.0
+    assert [row[5] for row in stock["daily"]["data"]] == [0, 15]
+    assert stock["weekly"]["data"][0][5] == 15
+    day = _read(parallel, "scan/2026-08-05.json")
+    assert day["factors"]["a"]["hits"][0]["cap_yi"] == 25.0
+    assert day["spark"] == {"000001": [11.0], "000064": [11.0]}
