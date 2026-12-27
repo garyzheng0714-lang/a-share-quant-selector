@@ -17,13 +17,15 @@ def _num(value, digits: int = 2):
     return None if math.isnan(v) else round(v, digits)
 
 
-def _round_series(series: pd.Series, digits: int = 2) -> list[float | None]:
-    arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float, copy=False)
-    return [None if math.isnan(v) else round(float(v), digits) for v in arr]
-
-
-def _volumes(series: pd.Series) -> list[int]:
-    return [0 if pd.isna(v) or not v else int(v) for v in series.to_numpy(copy=False)]
+def _rows(bars: pd.DataFrame, dates, indicators) -> list[list]:
+    # 逐列转换，保留 Python 的舍入规则。成交量缺失时让 int 报错，不能补零。
+    columns = [
+        dates,
+        *(map(_num, bars[key].tolist()) for key in ("open", "close", "low", "high")),
+        map(int, bars["volume"].tolist()),
+        *(map(_num, series.tolist()) for series in indicators),
+    ]
+    return [list(row) for row in zip(*columns, strict=True)]
 
 
 def build_kline(frame: pd.DataFrame, period: str) -> dict:
@@ -51,17 +53,7 @@ def build_kline(frame: pd.DataFrame, period: str) -> dict:
         extras.append(close.ewm(span=10, adjust=False).mean().ewm(span=10, adjust=False).mean())
         extras.append(sum(close.rolling(n).mean() for n in (14, 28, 57, 114)) / 4)
         week_end = weekly.index[-1] if not weekly.empty else None
-        dates = weekly.index.strftime("%Y-%m-%d").tolist()
-        cols = [
-            dates,
-            _round_series(weekly["open"]),
-            _round_series(weekly["close"]),
-            _round_series(weekly["low"]),
-            _round_series(weekly["high"]),
-            _volumes(weekly["volume"]),
-            *(_round_series(series) for series in extras),
-        ]
-        data = [list(row) for row in zip(*cols)]
+        data = _rows(weekly, weekly.index.strftime("%Y-%m-%d"), extras)
         return {
             "as_of": as_of.strftime("%Y-%m-%d"),
             "week_end": week_end.strftime("%Y-%m-%d") if week_end is not None else None,
@@ -74,22 +66,7 @@ def build_kline(frame: pd.DataFrame, period: str) -> dict:
     ctx = FactorContext(df)
     k, d, j = ctx.kdj()
     white, yellow, lifeline = ctx.white_line(), ctx.yellow_line(), ctx.ma(13)
-    dates = df["date"].dt.strftime("%Y-%m-%d").tolist()
-    cols = [
-        dates,
-        _round_series(df["open"]),
-        _round_series(df["close"]),
-        _round_series(df["low"]),
-        _round_series(df["high"]),
-        _volumes(df["volume"]),
-        _round_series(k),
-        _round_series(d),
-        _round_series(j),
-        _round_series(white),
-        _round_series(yellow),
-        _round_series(lifeline),
-    ]
-    data = [list(row) for row in zip(*cols)]
+    data = _rows(df, df["date"].dt.strftime("%Y-%m-%d"), (k, d, j, white, yellow, lifeline))
     return {
         "as_of": as_of.strftime("%Y-%m-%d"),
         "week_end": None,

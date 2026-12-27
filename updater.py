@@ -68,12 +68,7 @@ def update_bars(
     checked = dict(verified)
 
     def one(code: str) -> tuple[str, str, str]:
-        raw = store._read_stock(code)
-        end = store.through
-        if raw.empty or raw["date"].iloc[0].date() <= end:
-            prior = raw
-        else:
-            prior = raw.loc[raw["date"].dt.date <= end].reset_index(drop=True)
+        raw, prior = store.read_stock_for_update(code)
         latest = "" if prior.empty else prior.date.max().date().isoformat()
         known = bool(latest) and verified.get(code) == latest
         if repair_only and known:

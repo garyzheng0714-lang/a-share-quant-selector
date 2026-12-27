@@ -27,28 +27,25 @@ jobs:
   site:
     # 代码改动只认本仓库 main 上 push 触发、通过了的 CI；别人 PR 里的代码不发布。
     if: >-
-      github.event_name != 'workflow_run' || (
+      github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository)
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     env:
       QUANT_DATA_DIR: data
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -56,7 +53,7 @@ jobs:
 
       - name: Restore market data
         id: restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data
           key: quant-data-${{ github.run_id }}
@@ -75,18 +72,20 @@ jobs:
           fi
 
       - name: Save market data
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data
           key: quant-data-${{ github.run_id }}
       - name: Drop older market data caches
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh cache list -R "$GITHUB_REPOSITORY" --key quant-data- --limit 100 --json id,key \
             --jq '.[] | select(.key != "quant-data-${{ github.run_id }}") | .id' \
             | xargs -r -n1 gh cache delete -R "$GITHUB_REPOSITORY"
 
       - id: pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Build site
         working-directory: frontend
         env:
@@ -96,12 +95,29 @@ jobs:
           npm run build
           cp dist/index.html dist/404.html # 直接打开 /stock/xxx 这类地址时也由网页自己处理
       - run: python export_static.py --out frontend/dist/d
-      - uses: actions/upload-pages-artifact@v3
+      - id: upload
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: frontend/dist
+      - name: Confirm this run's uploaded Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: python -m utils.pages_artifact
+
+  deploy:
+    needs: site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
       # 公开仓库 60 天没有提交，GitHub 会停掉定时任务；每次跑完重新启用一次。
       - name: Keep schedule enabled
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/site.yml/enable"
